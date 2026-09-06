@@ -43,7 +43,11 @@ interface CheckpointRecord {
 ### 工具
 
 - `checkpoint_list` —— 参数 `{}`;结果:`{ isGitRepo: boolean, points: { turn, changedCount, capturedAt }[] }`。
-- `checkpoint_restore` —— 参数 `{ turn: number }`;执行 fork+reseed + 文件还原 + 还原前自快照;结果:`{ restored: string[], childSessionId?: string, contextOnly: boolean }`。非 git 工作树时 `restored` 为空、`contextOnly: true`。
+- `checkpoint_restore` —— 参数 `{ turn: number }`;执行 fork+reseed + 文件还原 + 还原前自快照;结果:`{ restored: string[], childSessionId?: string, contextOnly: boolean, undoPoint?: number }`。非 git 工作树时 `restored` 为空、`contextOnly: true`。
+
+### 命令
+
+- `/checkpoint <turn>` —— 在 harness commands 服务存在时注册(用户从命令面板发起,**不经过模型 turn**)。与 `checkpoint_restore` 一样把当前会话回退到指定 turn,结果直接渲染在 UI 里。结尾数字是目标 turn;不带数字时回复用法与可用 turn 列表。
 
 ### Config
 

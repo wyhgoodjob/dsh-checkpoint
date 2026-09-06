@@ -28,8 +28,7 @@
     "url": "git+https://github.com/wyhgoodjob/dsh-checkpoint.git"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "*",
-    "@deepseek-ai/dsh-tools": "*"
+    "@deepseek-ai/cordis": "*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

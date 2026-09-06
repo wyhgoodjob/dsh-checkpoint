@@ -51,6 +51,7 @@ Restart dsh (`pnpm dsh web`, or your usual launch) and run a session whose works
 2. Ask it to call `checkpoint_list` — expect rollback points listing the completed turns with changed-file counts.
 3. Ask it to call `checkpoint_restore` with an earlier turn — expect the changed files to revert (created files disappear) and the result to name a forked child session.
 4. The restore snapshots the pre-revert state first, so `checkpoint_restore` on the reported undo point reverts the revert.
+5. User-invoked (no model): type `/checkpoint <turn>` in the command palette — the harness commands service renders the outcome directly; `/checkpoint` alone prints usage and available turns.
 
 In a **non-git** workspace the same flow works conversation-only: `checkpoint_list` reports `isGitRepo: false`, `checkpoint_restore` forks the conversation and reports `contextOnly: true` without touching files.
 

@@ -21,6 +21,7 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import Group from '@deepseek-ai/cordis-plugin-group'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
+import CommandRuntime from '@deepseek-ai/dsh-commands'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -33,7 +34,7 @@ import { describe, expect, it } from 'vitest'
 
 const APP_BASE = pathToFileURL('/home/clover/deepseek-harness/apps/cli').href + '/'
 
-async function harness(dataDir: string): Promise<Context> {
+async function harness(dataDir: string, onCommandRegister?: (definition: unknown) => void): Promise<Context> {
   const ctx = new Context()
   ctx.baseUrl = APP_BASE
   await ctx.plugin(Loader)
@@ -47,6 +48,11 @@ async function harness(dataDir: string): Promise<Context> {
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(SubprocessLocal)
+  if (onCommandRegister !== undefined) {
+    ctx.provide('commands', { register: (definition: unknown) => { onCommandRegister(definition); return () => {} } } as never)
+  } else {
+    await ctx.plugin(CommandRuntime)
+  }
   await ctx.plugin(Checkpoint, { dataDir })
   return ctx
 }
@@ -86,6 +92,7 @@ describe('scratch: dsh-checkpoint plugin', () => {
     const session = handle.agent.session
 
     session.append('turn/start', { turn: 1 })
+    await new Promise(resolve => setTimeout(resolve, 150))
     writeFileSync(join(work, 'a.txt'), 'v1')
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
 
@@ -95,6 +102,7 @@ describe('scratch: dsh-checkpoint plugin', () => {
     expect(firstIndex.find(record => record.turn === 1)?.changed).toEqual(['a.txt'])
 
     session.append('turn/start', { turn: 2 })
+    await new Promise(resolve => setTimeout(resolve, 150))
     writeFileSync(join(work, 'a.txt'), 'v2')
     writeFileSync(join(work, 'b.txt'), 'extra')
     session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
@@ -134,6 +142,7 @@ describe('scratch: dsh-checkpoint plugin', () => {
 
     const indexFile = join(dataDir, 'checkpoint', 's-ng', 'index.json')
     await poll(() => existsSync(indexFile) && readFileSync(indexFile, 'utf8').includes('"turn":1'))
+    console.log('NONGIT INDEX FILE:', readFileSync(indexFile, 'utf8'))
 
     const listResult = await execute(ctx, 'checkpoint_list', {}, handle.agent as never)
     console.log('NONGIT LIST RESULT:', JSON.stringify(listResult).slice(0, 300))
@@ -143,6 +152,71 @@ describe('scratch: dsh-checkpoint plugin', () => {
     console.log('NONGIT RESTORE RESULT:', JSON.stringify(restoreResult).slice(0, 300))
     expect(JSON.stringify(restoreResult)).toContain('"contextOnly":true')
     expect(readFileSync(join(work, 'plain.txt'), 'utf8')).toBe('keep')
+
+    await handle.dispose()
+  }, 60_000)
+
+  it('registers the /checkpoint command on the real commands registry', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'dsh-checkpoint-cmd-'))
+    const work = join(base, 'work')
+    mkdirSync(work, { recursive: true })
+    execFileSync('git', ['init', '--quiet'], { cwd: work })
+
+    const ctx = await harness(join(base, 'data'))
+    const handle = await ctx.agents.create({
+      sessionId: SessionId('s-cmd'),
+      meta: { cwd: work },
+      setup: async () => {},
+    })
+    const names = ctx.tools.schemas(handle.agent).map(schema => schema.name)
+    expect(names).toContain('checkpoint_list')
+    expect(names).toContain('checkpoint_restore')
+    await handle.dispose()
+  }, 60_000)
+
+  it('command handler rolls back from the rawInput turn argument', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'dsh-checkpoint-cmdrun-'))
+    const work = join(base, 'work')
+    mkdirSync(work, { recursive: true })
+    execFileSync('git', ['init', '--quiet'], { cwd: work })
+    const dataDir = join(base, 'data')
+
+    expect(Checkpoint.parseTurnArg('3')).toBe(3)
+    expect(Checkpoint.parseTurnArg('')).toBeUndefined()
+    expect(Checkpoint.parseTurnArg('abc')).toBeUndefined()
+
+    let captured: unknown
+    const ctx = await harness(dataDir, (definition) => { captured = definition })
+    const handle = await ctx.agents.create({
+      sessionId: SessionId('s-cmdrun'),
+      meta: { cwd: work },
+      setup: async () => {},
+    })
+    const session = handle.agent.session
+
+    session.append('turn/start', { turn: 1 })
+    await new Promise(resolve => setTimeout(resolve, 150))
+    writeFileSync(join(work, 'a.txt'), 'v1')
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const indexFile = join(dataDir, 'checkpoint', 's-cmdrun', 'index.json')
+    await poll(() => existsSync(indexFile) && readFileSync(indexFile, 'utf8').includes('"turn":1'))
+
+    session.append('turn/start', { turn: 2 })
+    await new Promise(resolve => setTimeout(resolve, 150))
+    writeFileSync(join(work, 'a.txt'), 'v2')
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    await poll(() => readFileSync(indexFile, 'utf8').includes('"turn":2'))
+
+    const definition = captured as { handler: (invocation: unknown) => Promise<{ kind: string; text?: string }> }
+    const result = await definition.handler({ agent: handle.agent, rawInput: '1' })
+    console.log('COMMAND RESULT:', JSON.stringify(result))
+
+    expect(result.kind).toBe('success')
+    await poll(() => readFileSync(join(work, 'a.txt'), 'utf8') === 'v1')
+
+    const noArg = await definition.handler({ agent: handle.agent, rawInput: '' })
+    expect(noArg.kind).toBe('error')
+    expect(noArg.text ?? '').toContain('usage')
 
     await handle.dispose()
   }, 60_000)

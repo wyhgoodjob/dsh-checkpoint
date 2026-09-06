@@ -43,7 +43,11 @@ interface CheckpointRecord {
 ### Tools
 
 - `checkpoint_list` — args `{}`; result: `{ isGitRepo: boolean, points: { turn, changedCount, capturedAt }[] }`.
-- `checkpoint_restore` — args `{ turn: number }`; performs fork+reseed + file restore + pre-revert self-snapshot; result: `{ restored: string[], childSessionId?: string, contextOnly: boolean }`. In a non-git worktree, `restored` is empty and `contextOnly: true`.
+- `checkpoint_restore` — args `{ turn: number }`; performs fork+reseed + file restore + pre-revert self-snapshot; result: `{ restored: string[], childSessionId?: string, contextOnly: boolean, undoPoint?: number }`. In a non-git worktree, `restored` is empty and `contextOnly: true`.
+
+### Command
+
+- `/checkpoint <turn>` — registered on the harness commands service when present (user-invoked from the command palette; no model turn involved). Rolls the active session back to the turn like `checkpoint_restore`, rendering the outcome directly in the UI. A trailing number names the turn; empty input replies with usage and the available turns.
 
 ### Config
 

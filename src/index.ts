@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-commands'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -64,6 +65,21 @@ function latestTurn(session: Session): number {
   return latest
 }
 
+interface RestoreOutcome {
+  restored: string[]
+  childSessionId?: string
+  contextOnly: boolean
+  undoPoint?: number
+}
+
+/** Parse the `/checkpoint <turn>` argument; undefined for an empty tail. */
+export function parseTurnArg(rawInput: string): number | undefined {
+  const trimmed = rawInput.trim()
+  if (trimmed.length === 0) return undefined
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined
+}
+
 export function apply(ctx: Context, config: Config): void {
   const dataDir = config.dataDir ?? join(homedir(), '.dsh', 'checkpoint')
   const untrackedFileMaxBytes = config.untrackedFileMaxBytes ?? 2 * 1024 * 1024
@@ -100,6 +116,7 @@ export function apply(ctx: Context, config: Config): void {
     runnerFor(git).run(args, cwd, {})
 
   const states = new Map<string, SessionState>()
+  const pending = new Map<string, Promise<SessionState>>()
 
   const stateDir = (id: string): string => join(dataDir, 'checkpoint', id)
   const indexFile = (id: string): string => join(stateDir(id), 'index.json')
@@ -165,9 +182,16 @@ export function apply(ctx: Context, config: Config): void {
     const id = String(session.id)
     const existing = states.get(id)
     if (existing !== undefined) return existing
-    const built = await buildState(session)
-    states.set(id, built)
-    return built
+    let building = pending.get(id)
+    if (building === undefined) {
+      building = buildState(session).then(built => {
+        states.set(id, built)
+        pending.delete(id)
+        return built
+      })
+      pending.set(id, building)
+    }
+    return building
   }
 
   ctx.on('session/created', (session) => {
@@ -218,6 +242,43 @@ export function apply(ctx: Context, config: Config): void {
         })
       }
     })
+
+  const performRestore = async (session: Session, turn: number): Promise<RestoreOutcome> => {
+    const state = await ensureState(session)
+    const record = state.index.find(item => item.turn === turn)
+    if (record === undefined) {
+      const available = state.index.map(item => item.turn).join(', ') || 'none'
+      throw new Error(`no checkpoint for turn ${turn} (available: ${available})`)
+    }
+
+    let restored: string[] = []
+    let contextOnly = true
+    let undoPoint: number | undefined
+    if (state.isGitRepo && state.store !== null && record.treeHash !== null) {
+      const preRevert = await state.store.track()
+      restored = await state.store.restore(record.treeHash, preRevert)
+      contextOnly = false
+      const undo = latestTurn(session) + 1
+      state.index = [...state.index.filter(item => item.turn !== undo), {
+        turn: undo,
+        treeHash: preRevert,
+        changed: restored,
+        capturedAt: Date.now(),
+      }]
+      state.lastTracked = record.treeHash
+      persistIndex(state)
+      undoPoint = undo
+    }
+
+    const boundary = findTurnEndSeq(session, turn)
+    const child = boundary === undefined ? undefined : ctx.sessions.fork(session, boundary)
+    return {
+      restored,
+      contextOnly,
+      ...child === undefined ? {} : { childSessionId: String(child.id) },
+      ...undoPoint === undefined ? {} : { undoPoint },
+    }
+  }
 
   ctx.tools.register(defineTool({
     name: 'checkpoint_list',
@@ -291,41 +352,42 @@ export function apply(ctx: Context, config: Config): void {
     execute: async (args, exec) => {
       const session = exec.agent?.session
       if (session === undefined) throw new Error('checkpoint_restore requires an agent session')
-      const state = await ensureState(session)
-      const turn = args.turn
-      const record = state.index.find(item => item.turn === turn)
-      if (record === undefined) {
-        const available = state.index.map(item => item.turn).join(', ') || 'none'
-        throw new Error(`no checkpoint for turn ${turn} (available: ${available})`)
-      }
-
-      let restored: string[] = []
-      let contextOnly = true
-      let undoPoint: number | undefined
-      if (state.isGitRepo && state.store !== null && record.treeHash !== null) {
-        const preRevert = await state.store.track()
-        restored = await state.store.restore(record.treeHash, preRevert)
-        contextOnly = false
-        const undo = latestTurn(session) + 1
-        state.index = [...state.index.filter(item => item.turn !== undo), {
-          turn: undo,
-          treeHash: preRevert,
-          changed: restored,
-          capturedAt: Date.now(),
-        }]
-        state.lastTracked = record.treeHash
-        persistIndex(state)
-        undoPoint = undo
-      }
-
-      const boundary = findTurnEndSeq(session, turn)
-      const child = boundary === undefined ? undefined : ctx.sessions.fork(session, boundary)
-      return {
-        restored,
-        contextOnly,
-        ...child === undefined ? {} : { childSessionId: String(child.id) },
-        ...undoPoint === undefined ? {} : { undoPoint },
-      }
+      return performRestore(session, args.turn)
     },
   }))
+
+  const commands = ctx.get('commands')
+  if (commands !== undefined) {
+    ctx.effect(() => {
+      const unregister = commands.register({
+        name: 'checkpoint',
+        description: 'Roll this session back to a completed turn, restoring files and conversation',
+        handler: async (invocation) => {
+          try {
+            const session = invocation.agent?.session
+            if (session === undefined) return { kind: 'error', text: 'checkpoint requires an agent session' }
+            const turn = parseTurnArg(invocation.rawInput)
+            if (turn === undefined) {
+              const state = await ensureState(session)
+              const available = state.index.map(item => item.turn).join(', ') || 'none'
+              return { kind: 'error', text: `usage: /checkpoint <turn> (available turns: ${available})` }
+            }
+            const outcome = await performRestore(session, turn)
+            return {
+              kind: 'success',
+              text: outcome.contextOnly
+                ? `Rolled the conversation back to turn ${turn} in session ${outcome.childSessionId ?? '(fork failed)'}; no files were restored (not a git workspace).`
+                : `Restored ${outcome.restored.length} files and forked the conversation at turn ${turn} into session ${outcome.childSessionId ?? '(fork failed)'}. Undo with /checkpoint ${outcome.undoPoint ?? '?'}.`,
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return { kind: 'error', text: `checkpoint: ${message}` }
+          }
+        },
+      })
+      return () => {
+        unregister()
+      }
+    }, 'dsh-checkpoint command lifecycle')
+  }
 }
