@@ -101,6 +101,37 @@ describe('GitSnapshotStore', () => {
     rmSync(base, { recursive: true, force: true })
   })
 
+  it('reads trees through registered alternates after init', async () => {
+    const gitPath = await findGit()
+    const base = tempDir('dsh-checkpoint-alternates-')
+    const workTree = join(base, 'worktree')
+    mkdirSync(workTree, { recursive: true })
+
+    const source = new GitSnapshotStore(makeRunner(gitPath), {
+      gitDir: join(base, 'source'),
+      workTree,
+      untrackedFileMaxBytes: 2 << 20,
+    })
+    writeFileSync(join(workTree, 'a.txt'), 'one')
+    const sourceTree = await source.track()
+
+    const consumer = new GitSnapshotStore(makeRunner(gitPath), {
+      gitDir: join(base, 'consumer'),
+      workTree,
+      untrackedFileMaxBytes: 2 << 20,
+    })
+    await consumer.init()
+    writeFileSync(join(workTree, 'a.txt'), 'two')
+    const consumerTree = await consumer.track()
+
+    // `sourceTree` (and its 'one' blob) lives only in the source object DB.
+    consumer.addAlternate(join(base, 'source', 'objects'))
+    const deleted = await consumer.restore(sourceTree, consumerTree)
+    expect(deleted).toEqual([])
+    expect(readFileSync(join(workTree, 'a.txt'), 'utf8')).toBe('one')
+    rmSync(base, { recursive: true, force: true })
+  })
+
   it('skips oversized untracked files and reuses seeded blobs', async () => {
     const gitPath = await findGit()
     const base = tempDir('dsh-checkpoint-seed-')

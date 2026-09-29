@@ -35,6 +35,12 @@ export interface GitSnapshotOptions {
     objectsDir: string
     indexFile: string
   }
+  /**
+   * Extra object databases this store may read through
+   * `objects/info/alternates` (e.g. the parent store of a forked session).
+   * Writes always land in this store's own object database.
+   */
+  alternates?: readonly string[]
 }
 
 export const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
@@ -77,18 +83,39 @@ export class GitSnapshotStore {
   async init(): Promise<void> {
     if (this.inited) return
     mkdirSync(join(this.options.gitDir, 'objects', 'info'), { recursive: true })
+    await this.requireGit(['init', '--quiet'])
+    this.addAlternates([
+      ...this.options.seed === undefined ? [] : [this.options.seed.objectsDir],
+      ...this.options.alternates ?? [],
+    ])
     if (this.options.seed !== undefined) {
-      const alternates = join(this.options.gitDir, 'objects', 'info', 'alternates')
-      if (!existsSync(alternates)) {
-        writeFileSync(alternates, `${this.options.seed.objectsDir}\n`)
-      }
       const indexFile = join(this.options.gitDir, 'index')
       if (!existsSync(indexFile) && existsSync(this.options.seed.indexFile)) {
         writeFileSync(indexFile, readFileSync(this.options.seed.indexFile))
       }
     }
-    await this.requireGit(['init', '--quiet'])
     this.inited = true
+  }
+
+  /**
+   * Register extra object databases for reads through `objects/info/alternates`.
+   * Safe to call before or after {@link init}; duplicate entries are ignored.
+   */
+  addAlternate(objectsDir: string): void {
+    this.addAlternates([objectsDir])
+  }
+
+  private addAlternates(objectsDirs: readonly string[]): void {
+    const wanted = objectsDirs.filter(dir => dir.length > 0)
+    if (wanted.length === 0) return
+    mkdirSync(join(this.options.gitDir, 'objects', 'info'), { recursive: true })
+    const alternatesFile = join(this.options.gitDir, 'objects', 'info', 'alternates')
+    const existing = existsSync(alternatesFile) ? readFileSync(alternatesFile, 'utf8') : ''
+    const known = new Set(existing.split('\n').map(line => line.trim()).filter(line => line.length > 0))
+    const additions = wanted.filter(dir => !known.has(dir))
+    if (additions.length === 0) return
+    const separator = existing.length === 0 || existing.endsWith('\n') ? '' : '\n'
+    writeFileSync(alternatesFile, `${existing}${separator}${additions.join('\n')}\n`)
   }
 
   /**
