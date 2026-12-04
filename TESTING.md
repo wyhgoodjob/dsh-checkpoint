@@ -46,27 +46,37 @@ Six cases: capture + file restore + fork, staged undo surviving the restore turn
 
 ## 4. Try it in a real profile
 
-Install the built local package into a profile and mount it:
+The package is a **bundle**, so `dsh plugin add` both links it and activates its
+row. Do not hand-write a `- name:` row: a profile patch entry without an `id` is
+skipped with `patch: id is required for non-insert patches`.
 
 ```sh
-cd ~/deepseek-harness
-dsh plugin --profile web add file:../dsh-checkpoint
+dsh plugin --profile web add /path/to/dsh-checkpoint
 ```
 
-Then add the row to the profile's patch layer (`~/.dsh/profiles/web/cordis.patch.yml`):
+That appends the package to `dsh.profile.bundles` and applies
+`cordis.patch.yml` (`- insert: [{ id: dsh-checkpoint, name: dsh-checkpoint }]`).
+Restart dsh, reload the page, and run a session whose workspace is a **git
+repository**:
 
-```yaml
-- name: dsh-checkpoint
-```
+1. Ask the model to make a file change, then send a second prompt that changes
+   another file. Each completed turn now ends with a dashed rule and a gray
+   scissors that appears on hover — "回到这条消息".
+2. Hover the rule under the last turn and click it. Expect: the second file
+   disappears, the first stays, the UI switches to a new conversation whose
+   transcript ends where that prompt began, and the composer holds that prompt's
+   exact text.
+3. Edit the refilled text and send. The new turn starts from the rewound
+   conversation.
+4. The first message of a session has no earlier state, so its rule reports
+   `this is the first message of the session` and does nothing.
+5. The model-facing path still works: `checkpoint_list`, `checkpoint_restore`,
+   and `/checkpoint <turn>` rewind to a turn's *end* (files restored to the
+   post-turn tree), which is the older semantic. `checkpoint_restore(-1)` undoes
+   the last file restore.
 
-Restart dsh (`pnpm dsh web`, or your usual launch) and run a session whose workspace is a **git repository**:
-
-1. Ask the model to make a small file change (write a scratch file, tweak a comment). Repeat for a second turn.
-2. Ask it to call `checkpoint_list` — expect rollback points listing the completed turns with changed-file counts and labels.
-3. Ask it to call `checkpoint_restore` with an earlier turn — expect the changed files to revert, the UI to jump to the restored session (same title, clean transcript), and `Undo with checkpoint_restore(-1)` in the result.
-4. `checkpoint_restore(-1)` restores the files captured before that restore; it does not fork.
-5. From the restored child, ask for `checkpoint_list` again — turns inherited from the parent are still listed, and restoring one of them works.
-6. User-invoked (no model): type `/checkpoint <turn>` in the command palette — the harness commands service renders the outcome directly; `/checkpoint` alone prints usage and available turns.
+Because a rewind forks, the original conversation stays in the sidebar as a
+branch. Nothing is deleted from its log.
 
 In a **non-git** workspace the same flow works conversation-only: `checkpoint_list` reports `isGitRepo: false`, `checkpoint_restore` forks the conversation and reports `contextOnly: true` without touching files.
 
@@ -84,10 +94,12 @@ dsh plugin --profile web remove dsh-checkpoint
 
 | Symptom | Cause / fix |
 |---|---|
-| `pnpm build` fails with module-not-found under `@deepseek-ai/...` | the sibling `deepseek-harness` checkout is missing or not built (`pnpm install && pnpm run build` there first) |
+| `pnpm build` fails with module-not-found under `@deepseek-ai/...` | the sibling `deepseek-harness` checkout is missing or not built (`pnpm install && pnpm run build` there first). The build emits `lib/index.js`; `scripts/build-client.mjs` then copies `src/client.js` to `lib/client.js` |
+| The dashed rule never appears | `lib/client.js` must be a `window.__ModuleLoader__.load({ id: 'dsh-checkpoint', ... })` classic script (not ESM). `npm run build` regenerates it; a reload picks up the new bundle |
+| Clicking the rule reports `HTTP 404` | the Host half is not mounted, so `/api/dsh-checkpoint` is unregistered; check the profile row loaded |
 | `checkpoint_restore` says no checkpoint for that turn | captures land at `turn/end`; wait for the turn to finish, or check `checkpoint_list` for available turns |
 | `checkpoint_list` reports `isGitRepo: false` in a git repo | the session workspace is not the git worktree root, or `git` is missing from `PATH` |
-| Restore works but the UI does not jump to the restored session | the package must declare `dsh.client` and ship `lib/client.js` (`exports["./client"]`); rebuild and reinstall, then reload the page |
+| Restore works but the UI does not jump to the restored session | the package must declare `dsh.client` and ship `lib/client.js` (`exports["./client"]`); rebuild and reload the page |
 | The restored child cannot be prompted / is missing from the sidebar | the profile has no `sessionController` (the fork fell back to the bare SessionStore fork); run the real web profile, which provides it |
 | Plugin row fails to load in the profile | the package was installed before the build (no `lib/`); rebuild and reinstall |
 | Windows | `git` must be on `PATH`; the plugin runs it through the harness subprocess seam, so no special flags are needed |

@@ -1,0 +1,5 @@
+# Layer applied when a profile installs this package as a bundle.
+# Inserted rows need explicit ids so later id-targeted patches can reach them.
+- insert:
+    - id: dsh-checkpoint
+      name: dsh-checkpoint

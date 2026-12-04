@@ -1,88 +1,184 @@
 /**
- * Client-half unit test: the browser bundle must open the restored child only
- * on a fresh append of a checkpoint restore result, and retry until the
- * Client session catalog knows the child. Runs in Node with a fake Context —
- * `src/client.ts` deliberately has no runtime harness imports.
+ * Client-half unit test: the browser artifact must be a classic-script
+ * `__ModuleLoader__` registration (a bare ESM bundle never registers), it must
+ * contribute the rewind rule and the draft refill, and clicking the rule must
+ * ask the Host route to rewind and then open the returned child session.
+ *
+ * Runs in Node with a fake Context plus a fake `react`, so it stays harness
+ * free and needs no DOM.
  */
 
-import { describe, expect, it, vi } from 'vitest'
-import { apply } from '../src/client.ts'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-interface FeedEntry {
-  event: { type: string; data?: { meta?: unknown } }
+interface Registration {
+  id: string
+  factory(require: (name: string) => unknown): {
+    name: string
+    inject: readonly string[]
+    apply(ctx: unknown): void
+  }
 }
 
-interface FeedChange {
-  kind: string
-  entries: FeedEntry[]
-}
+let registration: Registration | undefined
 
-function setup(openSessionImpl?: (id: string) => void) {
-  let listener: (() => void) | undefined
-  let change: FeedChange = { kind: 'append', entries: [] }
-  const binding = {
-    sessionId: 's-1',
-    ctx: { effect: (callback: () => () => void) => callback() },
-    eventSource: {
-      subscribe: (next: () => void) => {
-        listener = next
-        return () => { listener = undefined }
-      },
-      getSnapshot: () => ({ change }),
+beforeEach(async () => {
+  vi.resetModules()
+  registration = undefined
+  ;(globalThis as unknown as { window: unknown }).window = {
+    __ModuleLoader__: {
+      load: (next: Registration) => { registration = next },
     },
   }
-  const openSession = vi.fn((id: string) => { openSessionImpl?.(id) })
-  const refresh = vi.fn(async () => {})
-  let resolveBinding: ((materialized: unknown) => unknown) | undefined
-  const provide = vi.fn((descriptor: { resolve(materialized: unknown): unknown }) => {
-    resolveBinding = descriptor.resolve.bind(descriptor)
-    return () => {}
-  })
-  apply({
-    sessions: { refresh },
-    uiSession: { provide },
-    uiWorkspace: { openSession },
-  } as never)
+  await import('../src/client.js')
+})
+
+/** Minimal React stand-in: element trees plus inert hooks. */
+function fakeReact() {
   return {
-    openSession,
-    refresh,
-    deliver(next: FeedChange) {
-      change = next
-      resolveBinding?.(binding)
-      listener?.()
-    },
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
+      type,
+      props: props ?? {},
+      children,
+    }),
+    useState: (initial: unknown) => [initial, () => {}],
+    useEffect: (callback: () => void) => { callback() },
   }
 }
 
-const RESTORE_RESULT: FeedEntry = {
-  event: { type: 'tool/result', data: { meta: { checkpoint: { childSessionId: 'child-1', undoPoint: -1 } } } },
+interface FakeElement {
+  type: unknown
+  props: Record<string, unknown>
+  children: unknown[]
+}
+
+function element(value: unknown): FakeElement {
+  return value as FakeElement
+}
+
+function setup() {
+  const registrations: { name: string; options: Record<string, unknown> }[] = []
+  const injected: string[] = []
+  const openSession = vi.fn()
+  const refresh = vi.fn(async () => {})
+  const ctx = {
+    slots: {
+      inject: (name: string, callback: () => unknown) => {
+        injected.push(name)
+        callback()
+      },
+      register: (options: Record<string, unknown>, component: unknown) => {
+        registrations.push({ name: String(options.name), options, component: component as never })
+        return () => {}
+      },
+    },
+    sessions: { refresh },
+    uiWorkspace: { openSession },
+    effect: (callback: () => () => void) => callback(),
+  }
+  const moduleExports = registration!.factory(() => fakeReact())
+  moduleExports.apply(ctx)
+  return { registrations, injected, openSession, refresh, moduleExports }
+}
+
+function componentFor(registrations: { name: string; options: Record<string, unknown>; component?: unknown }[], name: string): (props: unknown) => unknown {
+  const found = registrations.find(entry => entry.name === name)
+  if (found === undefined) throw new Error(`no registration for ${name}`)
+  return found.component as (props: unknown) => unknown
 }
 
 describe('checkpoint client half', () => {
-  it('opens the restored child on a fresh append of the restore result', () => {
-    const harness = setup()
-    harness.deliver({ kind: 'append', entries: [RESTORE_RESULT] })
-    expect(harness.openSession).toHaveBeenCalledTimes(1)
-    expect(harness.openSession).toHaveBeenCalledWith('child-1')
+  it('registers a classic-script module factory named after the package', () => {
+    expect(registration).toBeDefined()
+    expect(registration!.id).toBe('dsh-checkpoint')
+    const { moduleExports } = setup()
+    expect(moduleExports.name).toBe('dsh-checkpoint')
+    expect(moduleExports.inject).toEqual(['slots', 'sessions', 'uiWorkspace'])
   })
 
-  it('ignores history loads, other events, and results without the checkpoint meta', () => {
-    const harness = setup()
-    harness.deliver({ kind: 'replace', entries: [RESTORE_RESULT] })
-    harness.deliver({ kind: 'append', entries: [{ event: { type: 'assistant/message' } }] })
-    harness.deliver({ kind: 'append', entries: [{ event: { type: 'tool/result', data: { meta: { other: true } } } }] })
-    harness.deliver({ kind: 'append', entries: [{ event: { type: 'tool/result' } }] })
-    expect(harness.openSession).not.toHaveBeenCalled()
+  it('contributes the rewind rule and the composer refill', () => {
+    const { injected, registrations } = setup()
+    expect(injected).toEqual(['conversation.chat.turnTail', 'conversation.input.overlay'])
+    expect(registrations.map(entry => entry.options.id)).toEqual([
+      'dsh-checkpoint:rewind',
+      'dsh-checkpoint:draft',
+    ])
   })
 
-  it('retries after refreshing the session catalog when the child is not known yet', async () => {
-    let attempts = 0
-    const harness = setup(() => {
-      attempts += 1
-      if (attempts === 1) throw new Error('unknown session child-1')
-    })
-    harness.deliver({ kind: 'append', entries: [RESTORE_RESULT] })
-    expect(harness.refresh).toHaveBeenCalledTimes(1)
-    await vi.waitFor(() => { expect(harness.openSession).toHaveBeenCalledTimes(2) })
+  it('renders one rule per completed turn and stays quiet without a turn', () => {
+    const { registrations } = setup()
+    const Rule = componentFor(registrations, 'conversation.chat.turnTail')
+    const rendered = element(Rule({ turn: { turn: 3 }, seq: 42, sessionId: 's-1' }))
+    expect(rendered.type).toBe('div')
+    expect(rendered.props.className).toBe('dshcp-rule')
+    expect(String(rendered.props.title)).toContain('第 3 轮')
+    expect(Rule({ seq: 42, sessionId: 's-1' })).toBeNull()
+  })
+
+  it('asks the Host to rewind, then opens the returned child session and refills the composer', async () => {
+    const { registrations, openSession } = setup()
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: true, value: { childSessionId: 'child-9', promptText: 'do the thing', restored: ['a.txt'] } }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const Rule = componentFor(registrations, 'conversation.chat.turnTail')
+    const rendered = element(Rule({ turn: { turn: 2 }, seq: 11, sessionId: 's-1' }))
+    await (rendered.props.onClick as () => Promise<void>)()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { body: string }]
+    expect(url).toBe('/api/dsh-checkpoint')
+    expect(JSON.parse(init.body)).toEqual({ endpoint: 'rewind', sessionId: 's-1', turn: 2 })
+    expect(openSession).toHaveBeenCalledWith('child-9')
+
+    // The refill entry applies the stashed prompt to the session just opened.
+    const setDraft = vi.fn()
+    const Fill = componentFor(registrations, 'conversation.input.overlay')
+    expect(Fill({ sessionId: 'child-9', inputActions: { setDraft } })).toBeNull()
+    expect(setDraft).toHaveBeenCalledWith('do the thing')
+    vi.unstubAllGlobals()
+  })
+
+  it('reports a Host refusal instead of navigating', async () => {
+    const { registrations, openSession } = setup()
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: false, error: { message: 'this is the first message of the session' } }),
+    })))
+    const Rule = componentFor(registrations, 'conversation.chat.turnTail')
+    const rendered = element(Rule({ turn: { turn: 1 }, seq: 3, sessionId: 's-1' }))
+    await (rendered.props.onClick as () => Promise<void>)()
+    expect(openSession).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('waits for the restored conversation to load before refilling', async () => {
+    const { registrations } = setup()
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: true, value: { childSessionId: 'child-9', promptText: 'the prompt' } }),
+    })))
+    const Rule = componentFor(registrations, 'conversation.chat.turnTail')
+    const rendered = element(Rule({ turn: { turn: 2 }, seq: 11, sessionId: 's-1' }))
+    await (rendered.props.onClick as () => Promise<void>)()
+
+    // A freshly opened Session is blank until its inherited history arrives; the
+    // centred blank composer and the docked one would otherwise both show the text.
+    const setDraft = vi.fn()
+    const Fill = componentFor(registrations, 'conversation.input.overlay')
+    Fill({ sessionId: 'child-9', inputActions: { setDraft }, useSession: () => true })
+    expect(setDraft).not.toHaveBeenCalled()
+    Fill({ sessionId: 'child-9', inputActions: { setDraft }, useSession: () => false })
+    expect(setDraft).toHaveBeenCalledWith('the prompt')
+    vi.unstubAllGlobals()
+  })
+
+  it('leaves a session without a pending rewind alone', () => {
+    const { registrations } = setup()
+    const setDraft = vi.fn()
+    const Fill = componentFor(registrations, 'conversation.input.overlay')
+    expect(Fill({ sessionId: 'unrelated', inputActions: { setDraft } })).toBeNull()
+    expect(setDraft).not.toHaveBeenCalled()
   })
 })

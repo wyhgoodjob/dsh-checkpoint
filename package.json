@@ -1,7 +1,7 @@
 {
   "name": "dsh-checkpoint",
-  "version": "0.1.0",
-  "description": "Git-snapshot checkpoint/rollback capability for DeepSeek Harness: revert files and conversation to a previous completed turn.",
+  "version": "0.2.0",
+  "description": "Rewind rule for DeepSeek Harness: restore the git worktree and fork the conversation back to any user message, then refill the composer.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -11,18 +11,28 @@
       "default": "./lib/index.js"
     },
     "./client": {
-      "types": "./lib/client.d.ts",
       "default": "./lib/client.js"
     }
   },
   "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
-      "platform": "web"
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   },
   "files": [
-    "lib"
+    "lib",
+    "cordis.patch.yml"
   ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
   "license": "MIT",
   "keywords": [
     "dsh",
@@ -30,6 +40,7 @@
     "deepseek-harness",
     "checkpoint",
     "rollback",
+    "rewind",
     "snapshot"
   ],
   "repository": {
@@ -40,7 +51,7 @@
     "@deepseek-ai/cordis": "*"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
     "test": "vitest run"
   },
   "devDependencies": {

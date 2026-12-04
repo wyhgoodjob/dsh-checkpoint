@@ -44,6 +44,7 @@ export interface Config {
 /** One completed turn's rollback point. */
 export interface CheckpointRecord {
   turn: number
+  /** Worktree tree after the turn; the restore-to-turn-end target. */
   treeHash: string | null
   changed: string[]
   capturedAt: number
@@ -51,6 +52,12 @@ export interface CheckpointRecord {
   endSeq: number | null
   /** First text of the user message that opened the turn, for the restore menu. */
   label?: string
+  /** Worktree tree captured when the turn started: the state the user message was sent from. */
+  preTreeHash?: string | null
+  /** `turn/start` event seq, so a rewind can cut just before the turn opened. */
+  startSeq?: number | null
+  /** Full text of the turn's user message, for refilling the composer after a rewind. */
+  promptText?: string
 }
 
 /** One pre-restore snapshot; ids are negative so they cannot collide with turns. */
@@ -78,6 +85,18 @@ interface Lineage {
   forkedTurn: number
 }
 
+/**
+ * One turn's in-flight capture. Each `turn/start` installs a fresh object and
+ * the matching `turn/end` claims it, so a slow capture from the previous turn
+ * can never clear state that the next turn already wrote.
+ */
+interface PendingTurn {
+  startSeq: number
+  pre: string | null
+  label: string | null
+  prompt: string | null
+}
+
 interface SessionState {
   sessionId: string
   cwd: string
@@ -85,12 +104,23 @@ interface SessionState {
   store: GitSnapshotStore | null
   points: CheckpointRecord[]
   undos: UndoRecord[]
-  pendingPre: string | null
-  pendingLabel: string | null
+  pending: PendingTurn | null
   lastTracked: string
   /** Next undo id magnitude; ids are `-undoSeq`. */
   undoSeq: number
   chain: Promise<unknown>
+}
+
+/** What the browser route reports after rewinding one user message. */
+export interface RewindOutcome {
+  /** Paths the file restore deleted or rewrote. */
+  restored: string[]
+  /** Child session to open, absent when the fork was refused. */
+  childSessionId?: string
+  /** The rewound user message text, for refilling the composer. */
+  promptText: string
+  /** Negative undo id for the pre-rewind snapshot. */
+  undoPoint?: number
 }
 
 interface RestoreOutcome {
@@ -132,6 +162,21 @@ function userTextOf(event: SessionEvent): string | undefined {
   return collapsed.length === 0 ? undefined : collapsed.slice(0, 80)
 }
 
+/**
+ * Full text of a real user prompt, for refilling the composer after a rewind.
+ * Bounded so a pasted log cannot bloat the index file.
+ */
+function userPromptTextOf(event: SessionEvent): string | undefined {
+  if (event.type !== 'user/message') return undefined
+  const data = event.data as { source?: { kind?: unknown }; content?: readonly { type?: unknown; text?: unknown }[] }
+  if (data.source?.kind !== 'user') return undefined
+  const text = data.content?.find(block => block.type === 'text')?.text
+  if (typeof text !== 'string') return undefined
+  const trimmed = text.trim()
+  if (trimmed.length === 0) return undefined
+  return trimmed.slice(0, 20_000)
+}
+
 /** Parse a `/checkpoint <turn>` argument; `undefined` for an empty or invalid tail. */
 export function parseTurnArg(rawInput: string): number | undefined {
   const trimmed = rawInput.trim()
@@ -161,6 +206,9 @@ function normalizeRecord(raw: unknown): CheckpointRecord | undefined {
   const capturedAt = raw['capturedAt']
   const endSeq = raw['endSeq']
   const label = raw['label']
+  const preTreeHash = raw['preTreeHash']
+  const startSeq = raw['startSeq']
+  const promptText = raw['promptText']
   return {
     turn,
     treeHash: typeof treeHash === 'string' ? treeHash : null,
@@ -168,10 +216,19 @@ function normalizeRecord(raw: unknown): CheckpointRecord | undefined {
     capturedAt: typeof capturedAt === 'number' ? capturedAt : 0,
     endSeq: typeof endSeq === 'number' && Number.isSafeInteger(endSeq) ? endSeq : null,
     ...(typeof label === 'string' && label.length > 0 ? { label } : {}),
+    ...(typeof preTreeHash === 'string' ? { preTreeHash } : {}),
+    ...(typeof startSeq === 'number' && Number.isSafeInteger(startSeq) ? { startSeq } : {}),
+    ...(typeof promptText === 'string' && promptText.length > 0 ? { promptText } : {}),
   }
 }
 
-export function apply(ctx: Context, config: Config): void {
+/**
+ * `input` is optional on purpose: a Loader row without a `config:` key reaches
+ * the plugin as `undefined`, and this module exports `Config` as a type only, so
+ * Cordis has no schema to materialize defaults from.
+ */
+export function apply(ctx: Context, input?: Config | null): void {
+  const config: Config = input ?? {}
   const dataDir = config.dataDir ?? join(homedir(), '.dsh', 'checkpoint')
   const untrackedFileMaxBytes = config.untrackedFileMaxBytes ?? 2 * 1024 * 1024
   if (!Number.isFinite(untrackedFileMaxBytes) || untrackedFileMaxBytes <= 0) {
@@ -334,8 +391,7 @@ export function apply(ctx: Context, config: Config): void {
       store: null,
       points: loaded.points,
       undos: loaded.undos,
-      pendingPre: null,
-      pendingLabel: null,
+      pending: null,
       lastTracked: EMPTY_TREE,
       undoSeq: (undoMagnitudes.length === 0 ? 0 : Math.max(...undoMagnitudes)) + 1,
       chain: Promise.resolve(),
@@ -391,12 +447,16 @@ export function apply(ctx: Context, config: Config): void {
   })
   ctx.on('session/event', (session, event) => {
     if (event.type === 'turn/start') {
+      const startSeq = event.seq
       void ensureState(session).then((state) => {
+        const pendingTurn: PendingTurn = { startSeq, pre: null, label: null, prompt: null }
+        state.pending = pendingTurn
         if (!state.isGitRepo || state.store === null) return
         state.chain = state.chain
           .then(async () => {
-            state.pendingPre = await state.store!.track()
-            state.pendingLabel = null
+            const captured = await state.store!.track()
+            // Only the turn that installed this object may fill its pre-tree.
+            if (state.pending === pendingTurn) pendingTurn.pre = captured
           })
           .catch((error: unknown) => {
             ctx.logger.warn(`checkpoint: turn-start capture failed: ${String(error)}`)
@@ -404,20 +464,29 @@ export function apply(ctx: Context, config: Config): void {
       })
     } else if (event.type === 'user/message') {
       const label = userTextOf(event)
-      if (label !== undefined) {
+      const promptText = userPromptTextOf(event)
+      if (label !== undefined || promptText !== undefined) {
         void ensureState(session).then((state) => {
-          if (state.pendingLabel === null) state.pendingLabel = label
+          const pendingTurn = state.pending
+          if (pendingTurn === null) return
+          if (label !== undefined && pendingTurn.label === null) pendingTurn.label = label
+          if (promptText !== undefined && pendingTurn.prompt === null) pendingTurn.prompt = promptText
         })
       }
     } else if (event.type === 'turn/end') {
       const turn = event.data.turn
       const endSeq = event.seq
       void ensureState(session).then((state) => {
+        // Claim this turn's capture synchronously; the next turn installs its own.
+        const pendingTurn = state.pending
+        state.pending = null
         state.chain = state.chain
           .then(async () => {
-            const label = state.pendingLabel
+            const label = pendingTurn?.label ?? undefined
+            const promptText = pendingTurn?.prompt ?? undefined
+            const startSeq = pendingTurn?.startSeq
             if (state.isGitRepo && state.store !== null) {
-              const pre = state.pendingPre ?? state.lastTracked
+              const pre = pendingTurn?.pre ?? state.lastTracked
               const post = await state.store.track()
               const changed = pre === post ? [] : await state.store.patch(pre, post)
               const record: CheckpointRecord = {
@@ -426,7 +495,10 @@ export function apply(ctx: Context, config: Config): void {
                 changed,
                 capturedAt: Date.now(),
                 endSeq,
-                ...(label === null ? {} : { label }),
+                preTreeHash: pre,
+                ...(startSeq === undefined ? {} : { startSeq }),
+                ...(label === undefined ? {} : { label }),
+                ...(promptText === undefined ? {} : { promptText }),
               }
               state.points = [...state.points.filter(item => item.turn !== turn), record]
               state.lastTracked = post
@@ -437,12 +509,12 @@ export function apply(ctx: Context, config: Config): void {
                 changed: [],
                 capturedAt: Date.now(),
                 endSeq,
-                ...(label === null ? {} : { label }),
+                ...(startSeq === undefined ? {} : { startSeq }),
+                ...(label === undefined ? {} : { label }),
+                ...(promptText === undefined ? {} : { promptText }),
               }
               state.points = [...state.points.filter(item => item.turn !== turn), record]
             }
-            state.pendingPre = null
-            state.pendingLabel = null
             persistIndex(state)
           })
           .catch((error: unknown) => {
@@ -469,7 +541,9 @@ export function apply(ctx: Context, config: Config): void {
       }
     }
     try {
-      const child = ctx.sessions.fork(session, boundary)
+      // `boundary` is a plain number; from 0.2.x the parameter is the branded
+      // `SessionSeq`, whose runtime constructor is the identity function.
+      const child = ctx.sessions.fork(session, boundary as never)
       const childId = String(child.id)
       writeLineage(childId, { parentSessionId: state.sessionId, forkedTurn })
       return childId
@@ -478,6 +552,96 @@ export function apply(ctx: Context, config: Config): void {
       return undefined
     }
   }
+
+  /**
+   * Rewind one user message: restore the worktree to the state the message was
+   * sent from and fork the conversation just before the turn that carried it.
+   * This is the browser half's action; `performRestore` keeps the model-facing
+   * "jump to a completed turn" semantics.
+   */
+  const rewindToPrompt = async (session: Session, turn: number): Promise<RewindOutcome> => {
+    const state = await ensureState(session)
+    const points = mergedPoints(state)
+    const position = points.findIndex(record => record.turn === turn)
+    if (position < 0) {
+      const available = points.map(item => item.turn).join(', ') || 'none'
+      throw new Error(`no checkpoint for turn ${turn} (turns: ${available})`)
+    }
+    const point = points[position]!
+    const previous = position === 0 ? undefined : points[position - 1]!
+
+    // The cut is the end of the previous turn; the turn/start fallback covers
+    // sessions captured before `endSeq`/`startSeq` were recorded.
+    const previousEnd = previous?.endSeq ?? (previous === undefined ? undefined : findTurnEndSeq(session, previous.turn))
+    const beforeStart = point.startSeq === undefined || point.startSeq === null ? undefined : point.startSeq - 1
+    const boundary = previousEnd ?? beforeStart
+    if (boundary === undefined || boundary < 0) {
+      throw new Error('this is the first message of the session; there is no earlier conversation state to restore')
+    }
+
+    let restored: string[] = []
+    let undoPoint: number | undefined
+    const target = point.preTreeHash ?? previous?.treeHash ?? null
+    if (state.isGitRepo && state.store !== null && target !== null) {
+      for (const objectsDir of ancestorObjectDirs(state.sessionId)) state.store.addAlternate(objectsDir)
+      const preRevert = await state.store.track()
+      restored = await state.store.restore(target, preRevert)
+      state.lastTracked = target
+      undoPoint = pushUndo(state, turn, preRevert, restored)
+      persistIndex(state)
+    }
+
+    const childSessionId = await forkAt(session, state, boundary, previous?.turn ?? 0)
+    return {
+      restored,
+      ...childSessionId === undefined ? {} : { childSessionId },
+      promptText: point.promptText ?? point.label ?? '',
+      ...undoPoint === undefined ? {} : { undoPoint },
+    }
+  }
+
+  // Browser bridge: the client half renders the rewind rule and calls this
+  // route. Optional — headless compositions have no connection service.
+  ctx.inject(['connection'], (scoped) => {
+    const connection = scoped.get('connection') as
+      | {
+        fetch: {
+          register(route: {
+            path: string
+            methods: readonly string[]
+            requestBody: 'buffered'
+            fetch(request: Request): Promise<Response>
+          }): () => void
+        }
+      }
+      | undefined
+    if (connection === undefined || typeof connection.fetch?.register !== 'function') return
+    const json = (value: unknown): Response =>
+      new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } })
+    scoped.effect(() => connection.fetch.register({
+      path: '/api/dsh-checkpoint',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const body = await request.json() as { endpoint?: unknown; sessionId?: unknown; turn?: unknown }
+          if (body.endpoint !== 'rewind') return json({ ok: false, error: { message: `unknown endpoint: ${String(body.endpoint)}` } })
+          const sessionId = String(body.sessionId ?? '')
+          const turn = Number(body.turn)
+          if (sessionId.length === 0 || !Number.isSafeInteger(turn) || turn <= 0) {
+            return json({ ok: false, error: { message: 'sessionId and a positive turn are required' } })
+          }
+          const session = ctx.sessions.get(sessionId as never)
+          if (session === undefined) return json({ ok: false, error: { message: 'that session is not live on this host' } })
+          return json({ ok: true, value: await rewindToPrompt(session, turn) })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          ctx.logger.warn(`checkpoint: rewind request failed: ${message}`)
+          return json({ ok: false, error: { message } })
+        }
+      },
+    }), 'dsh-checkpoint: browser route')
+  })
 
   const performRestore = async (session: Session, turn: number): Promise<RestoreOutcome> => {
     const state = await ensureState(session)

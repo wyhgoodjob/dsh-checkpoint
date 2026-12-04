@@ -1,4 +1,22 @@
-# dsh-checkpoint B 方案实施 TODO
+# dsh-checkpoint 实施 TODO
+
+## 2026-12-04 续：面向 0.2.2-rc.5 的重做（"回到这条消息"交互）
+
+- [x] 按当前安装的 0.2.2-rc.5 类型编译；`ctx.sessions.fork` 的 `SessionSeq` 品牌用注释说明的 cast 兼容两代
+- [x] 浏览器半改为 `__ModuleLoader__.load({ id, factory })` 经典脚本（旧 ESM 产物从未注册成功）
+- [x] `conversation.chat.turnTail` 渲染虚线 + 剪刀；`conversation.input.overlay` 回填输入框
+- [x] Host 侧浏览器路由 `/api/dsh-checkpoint`（`ctx.inject(['connection'])`，headless 组合自动跳过）
+- [x] 每回合持久化 `preTreeHash` / `startSeq` / `promptText`；新增 `rewindToPrompt`（还原 pre-tree + 在上一回合 `endSeq` fork）
+- [x] 跨回合串扰修复：per-turn `PendingTurn` 对象，替代共享的 pending 字段（上一回合的异步任务不再清掉下一回合的 startSeq/label）
+- [x] 打包：`dsh.bundle` + `cordis.patch.yml` + `scripts/build-client.mjs`
+- [x] 单测 11 个（含新的 client 半契约、点击→路由→跳转→回填）+ harness 组合 smoke 6 个
+- [ ] 真实 web profile 里跑一次（安装、重启、点剪刀）
+- [ ] 线的位置：目前只能落在回合尾部（官方唯一的带 turn+seq 的锚点），不是 prompt 正下方
+- [ ] 首条消息的剪刀目前只报错（没有更早状态可 fork）
+
+---
+
+## B 方案（2026-09，历史）
 
 本分支实现「opencode 式 restore」：回退到用户 turn 边界，文件还原 + conversation fork，浏览器端自动打开干净的子会话（被丢弃的后续内容不再显示，模型下一轮也不再携带）。
 

@@ -6,7 +6,12 @@ Git-snapshot **checkpoint/rollback** capability for [DeepSeek Harness](https://d
 
 Roll a session back to a previous **user turn**: the files changed since that turn are restored, the conversation continues in a forked session seeded at the turn boundary, and the browser half opens that fork, so the discarded tail disappears from the transcript — the native dsh equivalent of an opencode-style restore. In a non-git worktree only the conversation rollback happens and the tool result says so.
 
-> **Status: implemented (client half included).** This README is the authoritative design document.
+> **Status:** the Host half is verified against DSH 0.2.2-rc.5 (capture, tools,
+> command, browser route, fork, undo). The browser half is now a classic-script
+> `__ModuleLoader__` module that renders the rewind rule; it has **not** been
+> exercised in a live browser yet. Sections below that describe the browser half
+> as an ESM bundle watching `tool/result.meta` describe the previous design and
+> are kept only as history — see "Rewind rule (browser half)" instead.
 
 ## Design
 
@@ -82,7 +87,26 @@ interface Config {
 
 Host plugin shape: function plugin, named exports `name` / `inject` / `Config` / `apply`, no default export (harness convention). Injects `subprocess`, `sessions`, `tools`; `sessionController` and `commands` are optional (`ctx.get`). Appends no session events.
 
-### Browser half (`src/client.ts` → `lib/client.js`)
+### Rewind rule (browser half, `src/client.js` → `lib/client.js`)
+
+The browser half is a classic-script module factory
+(`window.__ModuleLoader__.load({ id: 'dsh-checkpoint', factory })`); a bare ESM
+bundle is served but never registers, because the boot graph loads bundles with
+`<script src>`.
+
+- `conversation.chat.turnTail` — a dashed rule with a gray scissors that fades
+  in on hover at the end of every completed turn. Clicking it POSTs
+  `{ endpoint: 'rewind', sessionId, turn }` to `/api/dsh-checkpoint`.
+- `conversation.input.overlay` — a headless entry that drops the returned prompt
+  text into the composer of the session that was just opened.
+
+The Host side of that route restores the worktree to the turn's `preTreeHash`,
+forks the conversation just before the turn (previous turn's `endSeq`), records
+an undo point, and returns `{ restored, childSessionId, promptText, undoPoint }`.
+Rewinding the first message of a session is refused: there is no earlier
+conversation state to fork from.
+
+### Previous browser half (`src/client.ts`, removed)
 
 Packaged per the client-modules convention: `"dsh": { "client": { "platform": "web" } }` and `exports["./client"]`. The bundle has **no runtime imports** (it only touches client services through the Cordis Context), so `tsc` emits it as a single dependency-free ESM module the web boot graph can serve.
 
