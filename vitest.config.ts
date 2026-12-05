@@ -1,14 +1,11 @@
 import { defineConfig } from 'vitest/config'
 
-// The repo-local suite is harness-free. `tests/harness-checkpoint.spec.ts` is
-// the real-composition smoke that must run inside a deepseek-harness checkout
-// (see its header); exclude it here so `pnpm test` stays green in this repo.
+// The repo-local suite is harness-free: the git snapshot store runs against a
+// real `git` binary and the browser half against a fake Context and React.
+// Composition checks that import `@deepseek-ai/dsh-*` are described in
+// TESTING.md and are not part of this suite.
 export default defineConfig({
   test: {
-    exclude: [
-      '**/node_modules/**',
-      '**/dist/**',
-      'tests/harness-checkpoint.spec.ts',
-    ],
+    exclude: ['**/node_modules/**', '**/dist/**'],
   },
 })
