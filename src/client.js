@@ -91,6 +91,20 @@ window.__ModuleLoader__.load({
       const { sessions, uiWorkspace, slots } = ctx
       if (sessions === undefined || uiWorkspace === undefined || slots === undefined) return
 
+      /**
+       * Hide the rewound conversation once its fork is open. Archiving is a
+       * visibility change: the log stays, and the session can be restored from
+       * the sidebar's archived filter. A session that is still running refuses
+       * the archive, which is the outcome we want — never stop work silently.
+       */
+      async function archiveSource(parentId) {
+        try {
+          await uiWorkspace.archiveSession(parentId)
+        } catch (failure) {
+          console.warn('dsh-checkpoint: the source conversation was not archived', failure)
+        }
+      }
+
       /** Open a just-forked child, waiting out the client catalog lag. */
       async function openChild(childId) {
         for (let attempt = 0; attempt < 12; attempt++) {
@@ -122,14 +136,19 @@ window.__ModuleLoader__.load({
           if (busy) return
           setBusy(true)
           setError(null)
+          const parentId = props.sessionId
           try {
-            const value = await rpc('rewind', { sessionId: props.sessionId, turn: turnNumber })
+            const value = await rpc('rewind', { sessionId: parentId, turn: turnNumber })
             if (value && typeof value.childSessionId === 'string') {
               if (typeof value.promptText === 'string' && value.promptText.length > 0) {
                 pendingDrafts.set(value.childSessionId, value.promptText)
               }
               const opened = await openChild(value.childSessionId)
-              if (!opened) setError('restored, but the new conversation could not be opened')
+              if (!opened) {
+                setError('restored, but the new conversation could not be opened')
+              } else if (value.archiveParent === true) {
+                await archiveSource(parentId)
+              }
             } else {
               setError('the conversation fork was refused')
             }

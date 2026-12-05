@@ -99,6 +99,7 @@ turnTail rule click
        └─ Host: restore preTreeHash → fork at previous.endSeq → push undo
             └─ { restored, childSessionId, promptText, undoPoint }
   └─ open the child session, stash promptText
+       ├─ archive the source conversation (`archiveParentAfterRewind`, default on)
        └─ composer mounts for the child (and the session is no longer blank)
             └─ inputActions.setDraft(promptText)
 ```
@@ -112,7 +113,7 @@ turnTail rule click
 // request
 { endpoint: 'rewind', sessionId: string, turn: number }
 // success
-{ ok: true, value: { restored: string[], childSessionId?: string, promptText: string, undoPoint?: number } }
+{ ok: true, value: { restored: string[], childSessionId?: string, promptText: string, undoPoint?: number, archiveParent: boolean } }
 // failure
 { ok: false, error: { message: string } }
 ```
@@ -127,6 +128,20 @@ Rules:
   and only the conversation forks.
 - The lineage bound written for the child is the previous turn, so the child can
   still rewind to anything the parent captured.
+- `archiveParent` reports `config.archiveParentAfterRewind !== false`. The browser
+  half archives the source only after the child is on screen, and tolerates a
+  refusal: DSH refuses to archive a session with running work, and stopping work
+  silently is never what a rewind should do.
+
+### What archiving does and does not do
+
+`uiWorkspace.archiveSession` adds the id to the Workspace registry's durable
+`archivedSessionIds` set and drops its pin. The transcript stays on disk, the
+session cannot run a model step until it is unarchived, and the sidebar's
+"All conversations (show archived)" filter is the way back. This plugin therefore
+archives for *sidebar* hygiene, not disk usage; see TODO.md for the cleanup
+question (a child's object database reads its parent's through alternates, so a
+session cleanup must be lineage-aware).
 
 ## Model-facing path
 

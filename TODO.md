@@ -18,6 +18,9 @@ in [docs/DESIGN.md](docs/DESIGN.md); how to test in [TESTING.md](TESTING.md).
       `engines.dsh` pinned to `>=0.2.2-rc.5 <0.3.0`.
 - [x] Deferred composer refill until the restored session finishes loading (it used
       to render in both the blank and the docked composer).
+- [x] `archiveParentAfterRewind` (default on): the browser half archives the source
+      conversation after the fork is open; a refusal (running work) is logged, not
+      forced.
 
 ## P1
 
@@ -33,8 +36,10 @@ in [docs/DESIGN.md](docs/DESIGN.md); how to test in [TESTING.md](TESTING.md).
 
 - [ ] Visible progress and failure feedback on the rule (it currently reports only
       through the tooltip / a small inline message).
-- [ ] Optionally archive the parent conversation after a rewind, closer to
-      opencode's "the old content disappears".
+- [ ] Follow a session deletion (upstream has no `SessionPersistence.delete` as of
+      0.2.2-rc.5) and remove the matching checkpoint directory. It must be
+      lineage-aware: a child's object database reads its parent's through
+      `objects/info/alternates`.
 - [ ] Mark inherited points (from a fork parent) as such in `checkpoint_list` so
       the model can tell them apart.
 - [ ] Consider a first-turn rewind: a session's first message has no earlier

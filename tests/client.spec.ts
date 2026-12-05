@@ -60,6 +60,7 @@ function setup() {
   const injected: string[] = []
   const openSession = vi.fn()
   const refresh = vi.fn(async () => {})
+  const archiveSession = vi.fn(async () => {})
   const ctx = {
     slots: {
       inject: (name: string, callback: () => unknown) => {
@@ -72,12 +73,12 @@ function setup() {
       },
     },
     sessions: { refresh },
-    uiWorkspace: { openSession },
+    uiWorkspace: { openSession, archiveSession },
     effect: (callback: () => () => void) => callback(),
   }
   const moduleExports = registration!.factory(() => fakeReact())
   moduleExports.apply(ctx)
-  return { registrations, injected, openSession, refresh, moduleExports }
+  return { registrations, injected, openSession, refresh, archiveSession, moduleExports }
 }
 
 function componentFor(registrations: { name: string; options: Record<string, unknown>; component?: unknown }[], name: string): (props: unknown) => unknown {
@@ -115,10 +116,13 @@ describe('checkpoint client half', () => {
   })
 
   it('asks the Host to rewind, then opens the returned child session and refills the composer', async () => {
-    const { registrations, openSession } = setup()
+    const { registrations, openSession, archiveSession } = setup()
     const fetchMock = vi.fn(async () => ({
       ok: true,
-      json: async () => ({ ok: true, value: { childSessionId: 'child-9', promptText: 'do the thing', restored: ['a.txt'] } }),
+      json: async () => ({
+        ok: true,
+        value: { childSessionId: 'child-9', promptText: 'do the thing', restored: ['a.txt'], archiveParent: true },
+      }),
     }))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -131,6 +135,10 @@ describe('checkpoint client half', () => {
     expect(url).toBe('/api/dsh-checkpoint')
     expect(JSON.parse(init.body)).toEqual({ endpoint: 'rewind', sessionId: 's-1', turn: 2 })
     expect(openSession).toHaveBeenCalledWith('child-9')
+    // The rewound conversation is archived so the sidebar keeps one conversation.
+    expect(archiveSession).toHaveBeenCalledWith('s-1')
+    // Archive happens after the fork is on screen, never before.
+    expect(openSession.mock.invocationCallOrder[0]).toBeLessThan(archiveSession.mock.invocationCallOrder[0]!)
 
     // The refill entry applies the stashed prompt to the session just opened.
     const setDraft = vi.fn()
@@ -150,6 +158,41 @@ describe('checkpoint client half', () => {
     const rendered = element(Rule({ turn: { turn: 1 }, seq: 3, sessionId: 's-1' }))
     await (rendered.props.onClick as () => Promise<void>)()
     expect(openSession).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps the source conversation when the Host does not ask for an archive', async () => {
+    const { registrations, openSession, archiveSession } = setup()
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: true, value: { childSessionId: 'child-9', promptText: 'the prompt' } }),
+    })))
+    const Rule = componentFor(registrations, 'conversation.chat.turnTail')
+    const rendered = element(Rule({ turn: { turn: 2 }, seq: 11, sessionId: 's-1' }))
+    await (rendered.props.onClick as () => Promise<void>)()
+    expect(openSession).toHaveBeenCalledWith('child-9')
+    expect(archiveSession).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('survives a refused archive without losing the fork', async () => {
+    const { registrations, openSession, archiveSession } = setup()
+    archiveSession.mockRejectedValueOnce(new Error('workspace/session-active'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        value: { childSessionId: 'child-9', promptText: 'the prompt', archiveParent: true },
+      }),
+    })))
+    const rule = componentFor(registrations, 'conversation.chat.turnTail')
+    const rendered = element(rule({ turn: { turn: 2 }, seq: 11, sessionId: 's-1' }))
+    await (rendered.props.onClick as () => Promise<void>)()
+    expect(openSession).toHaveBeenCalledWith('child-9')
+    expect(archiveSession).toHaveBeenCalledWith('s-1')
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
     vi.unstubAllGlobals()
   })
 

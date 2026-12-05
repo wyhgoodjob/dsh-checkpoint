@@ -43,7 +43,7 @@ dsh plugin --profile web remove dsh-checkpoint
 
 1. Send two prompts, each making a file change.
 2. Hover the dashed rule under the last turn — the scissors and "回到这条消息" appear.
-3. Click it. The second change disappears, the first stays, the view switches to a new conversation seeded at that point, and the composer holds that prompt's text.
+3. Click it. The second change disappears, the first stays, the view switches to a new conversation seeded at that point, the composer holds that prompt's text, and the old conversation leaves the sidebar (archived — see the "All conversations (show archived)" filter in the sidebar).
 4. Edit the text and send: the new turn starts from the rewound conversation.
 
 The first message of a session has no earlier state, so its rule reports that and does nothing.
@@ -62,6 +62,7 @@ The same snapshots are exposed to the agent:
 |---|---|---|
 | `dataDir` | `<home>/.dsh/checkpoint` | root of the snapshot state |
 | `untrackedFileMaxBytes` | `2097152` (2 MiB) | untracked files at or above this size are skipped |
+| `archiveParentAfterRewind` | `true` | archive the rewound conversation once its fork is open |
 
 ```yaml
 - insert:
@@ -82,7 +83,7 @@ The same snapshots are exposed to the agent:
 
 - Only turns completed **after** the plugin was installed have snapshots.
 - The rule renders at the **end of a turn** (the only supported slot that carries the turn number); it is not glued under the prompt bubble.
-- The original conversation stays in the sidebar as a branch; it is not archived or truncated.
+- Archiving the rewound conversation only hides it: the log stays on disk and it can be unarchived from the sidebar's archived filter. Set `archiveParentAfterRewind: false` to keep it visible.
 - Ignored files, untracked files above the size cap, and shell side effects are not restored.
 - Per-step rollback is out of scope. Local git worktrees only.
 

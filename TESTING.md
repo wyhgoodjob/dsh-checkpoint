@@ -77,8 +77,9 @@ repository**:
    scissors that appears on hover — "回到这条消息".
 2. Hover the rule under the last turn and click it. Expect: the second file
    disappears, the first stays, the UI switches to a new conversation whose
-   transcript ends where that prompt began, and the composer holds that prompt's
-   exact text.
+   transcript ends where that prompt began, the composer holds that prompt's
+   exact text, and the rewound conversation leaves the sidebar (archived).
+   Restore it from the sidebar's "All conversations (show archived)" filter.
 3. Edit the refilled text and send. The new turn starts from the rewound
    conversation.
 4. The first message of a session has no earlier state, so its rule reports
@@ -113,6 +114,7 @@ dsh plugin --profile web remove dsh-checkpoint
 | The rule says `this is the first message of the session` | there is no earlier conversation state to fork from |
 | `checkpoint_list` reports `isGitRepo: false` in a git repo | the session workspace is not the worktree root, or `git` is missing from `PATH` |
 | Two composers show the refilled text | the refill must wait for the restored session's history; rebuild the browser half |
+| The old conversation is still in the sidebar after a rewind | either it had running work (the archive is refused on purpose) or `archiveParentAfterRewind` is `false` |
 
 ## License
 

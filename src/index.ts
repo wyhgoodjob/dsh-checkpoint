@@ -39,6 +39,13 @@ export interface Config {
   dataDir?: string
   /** Untracked files at or above this byte size are excluded from capture. */
   untrackedFileMaxBytes?: number
+  /**
+   * Archive the rewound conversation once its fork is open, so the sidebar keeps
+   * one conversation instead of a visible branch. Archiving is a visibility
+   * change only: the log stays on disk and the session can be unarchived from
+   * the sidebar's archived filter. Defaults to `true`.
+   */
+  archiveParentAfterRewind?: boolean
 }
 
 /** One completed turn's rollback point. */
@@ -121,6 +128,8 @@ export interface RewindOutcome {
   promptText: string
   /** Negative undo id for the pre-rewind snapshot. */
   undoPoint?: number
+  /** Whether the browser half should archive the source session after opening the child. */
+  archiveParent: boolean
 }
 
 interface RestoreOutcome {
@@ -596,6 +605,7 @@ export function apply(ctx: Context, input?: Config | null): void {
       restored,
       ...childSessionId === undefined ? {} : { childSessionId },
       promptText: point.promptText ?? point.label ?? '',
+      archiveParent: config.archiveParentAfterRewind !== false,
       ...undoPoint === undefined ? {} : { undoPoint },
     }
   }

@@ -42,7 +42,7 @@ dsh plugin --profile web remove dsh-checkpoint
 
 1. 连发两条 prompt，各改一个文件。
 2. 把鼠标移到最后一个回合下方的虚线上——剪刀和「回到这条消息」浮现。
-3. 点击。第二次改动消失、第一次保留，界面切到从该点分叉的新会话，输入框里是那条 prompt 的原文。
+3. 点击。第二次改动消失、第一次保留，界面切到从该点分叉的新会话，输入框里是那条 prompt 的原文，原会话从侧栏消失（被归档，可在侧栏「全部对话（显示已归档）」里找回来）。
 4. 改一改再发，新一轮就从这个被撤回的对话继续。
 
 会话的第一条消息没有更早的状态，它的分隔线会直接说明并什么都不做。
@@ -61,6 +61,7 @@ dsh plugin --profile web remove dsh-checkpoint
 |---|---|---|
 | `dataDir` | `<home>/.dsh/checkpoint` | 快照状态根目录 |
 | `untrackedFileMaxBytes` | `2097152`（2 MiB） | 达到或超过该大小的 untracked 文件不参与快照 |
+| `archiveParentAfterRewind` | `true` | 子会话打开后，把被回退的原会话归档 |
 
 ```yaml
 - insert:
@@ -81,7 +82,7 @@ dsh plugin --profile web remove dsh-checkpoint
 
 - 只有**装插件之后**完成的回合才有快照。
 - 分隔线落在**回合末尾**（唯一能拿到回合号的官方插槽），不是紧贴 prompt 气泡下方。
-- 原会话作为分支留在侧栏，不会被归档或截断。
+- 归档被回退的原会话只是"隐藏"：日志仍在磁盘上，可在侧栏的已归档筛选里取消归档。想保留它在侧栏可见，把 `archiveParentAfterRewind` 设为 `false`。
 - ignored 文件、超过体积上限的 untracked 文件、shell 副作用都不会被还原。
 - 不做每 step 回退；只支持本地 git 工作树。
 
