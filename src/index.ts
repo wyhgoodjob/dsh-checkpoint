@@ -534,6 +534,39 @@ export function apply(ctx: Context, input?: Config | null): void {
   })
 
   /** Fork the conversation at a turn boundary, preferring the Session Controller. */
+  /**
+   * Put one freshly forked child at the top of its workspace account.
+   *
+   * The Session Controller attaches a fork with `attachSession`, which prepends,
+   * but only when it resolves a workspace from the source header — and the
+   * bare-SessionStore fallback attaches nothing at all, which leaves the child
+   * ungrouped at the end of the sidebar. Doing it here makes the placement
+   * independent of which fork path ran. Ordering is cosmetic, so every failure
+   * is contained.
+   */
+  async function placeChildFirst(parentId: string, childId: string): Promise<void> {
+    const registry = (ctx as unknown as { get(name: string): unknown }).get('workspaceRegistry') as
+      | {
+        list(): {
+          sessionIds: readonly string[]
+          attachSession(sessionId: string): Promise<void>
+          insertSessionBefore(sessionId: string, beforeSessionId?: string): Promise<void>
+        }[]
+      }
+      | undefined
+    if (registry === undefined || typeof registry.list !== 'function') return
+    const workspace = registry.list().find(candidate => candidate.sessionIds.includes(parentId))
+    if (workspace === undefined) return
+    try {
+      await workspace.attachSession(childId)
+      const first = workspace.sessionIds.find(id => id !== childId)
+      // `insertSessionBefore` without an anchor appends, so never pass undefined.
+      if (first !== undefined) await workspace.insertSessionBefore(childId, first)
+    } catch (error) {
+      ctx.logger.warn(`checkpoint: could not place ${childId} first in its workspace: ${String(error)}`)
+    }
+  }
+
   async function forkAt(session: Session, state: SessionState, boundary: number, forkedTurn: number): Promise<string | undefined> {
     const forker = (ctx as unknown as { get(name: string): unknown }).get('sessionController') as
       | { fork(request: { sessionId: string; atSeq: number }): Promise<{ sessionId: string }> }
@@ -544,6 +577,7 @@ export function apply(ctx: Context, input?: Config | null): void {
         const child = await forker.fork({ sessionId: state.sessionId, atSeq: boundary })
         const childId = String(child.sessionId)
         writeLineage(childId, { parentSessionId: state.sessionId, forkedTurn })
+        await placeChildFirst(state.sessionId, childId)
         return childId
       } catch (error) {
         ctx.logger.warn(`checkpoint: session-controller fork failed, falling back: ${String(error)}`)
@@ -555,6 +589,9 @@ export function apply(ctx: Context, input?: Config | null): void {
       const child = ctx.sessions.fork(session, boundary as never)
       const childId = String(child.id)
       writeLineage(childId, { parentSessionId: state.sessionId, forkedTurn })
+      // The bare store attaches nothing, so this is what keeps the child in the
+      // workspace instead of dropping it into Ungrouped.
+      await placeChildFirst(state.sessionId, childId)
       return childId
     } catch (error) {
       ctx.logger.warn(`checkpoint: session fork failed: ${String(error)}`)

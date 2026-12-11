@@ -128,6 +128,11 @@ Rules:
   and only the conversation forks.
 - The lineage bound written for the child is the previous turn, so the child can
   still rewind to anything the parent captured.
+- After the fork the plugin puts the child first in its workspace account
+  (`attachSession` then `insertSessionBefore(child, firstMember)`). The Session
+  Controller already prepends when it attaches, but the bare-SessionStore
+  fallback attaches nothing, which would leave the child ungrouped at the end of
+  the sidebar. The explicit placement makes the result independent of the path.
 - `archiveParent` reports `config.archiveParentAfterRewind !== false`. The browser
   half archives the source only after the child is on screen, and tolerates a
   refusal: DSH refuses to archive a session with running work, and stopping work
@@ -204,6 +209,10 @@ Verified against the installed DSH `0.2.2-rc.5`; re-verify after upgrading.
 - A loader row without a `config:` key passes `undefined` to `apply()`. Because the
   module exports `Config` as a type only, Cordis has no schema to fill defaults;
   `apply(ctx, input?)` must tolerate it.
+- Sidebar order is not one thing: the grouped view follows the workspace account
+  order, the flat view follows `updatedAt` in the "Last updated" mode, and the
+  "Manual" mode appends sessions missing from its browser-local saved order.
+  A plugin can only control the account order.
 - `Session.header.cwd` is the *original project* from 0.2.1 on. Sessions that use
   `working_directory({ cd })` would need `ctx.workingDirectory.get(session)`.
 

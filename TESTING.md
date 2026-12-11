@@ -114,6 +114,7 @@ dsh plugin --profile web remove dsh-checkpoint
 | The rule says `this is the first message of the session` | there is no earlier conversation state to fork from |
 | `checkpoint_list` reports `isGitRepo: false` in a git repo | the session workspace is not the worktree root, or `git` is missing from `PATH` |
 | Two composers show the refilled text | the refill must wait for the restored session's history; rebuild the browser half |
+| The new conversation appears at the bottom, or under Ungrouped | the build predates the workspace placement fix; rebuild and restart. A sidebar in "Manual" order keeps its own browser-local order and appends sessions it has never seen |
 | The old conversation is still in the sidebar after a rewind | either it had running work (the archive is refused on purpose) or `archiveParentAfterRewind` is `false` |
 
 ## License
