@@ -140,11 +140,14 @@ describe('checkpoint client half', () => {
     // Archive happens after the fork is on screen, never before.
     expect(openSession.mock.invocationCallOrder[0]).toBeLessThan(archiveSession.mock.invocationCallOrder[0]!)
 
-    // The refill entry applies the stashed prompt to the session just opened.
+    // The refill entry applies the stashed prompt to the session just opened,
+    // and shows the one-time ordering hint next to the composer.
     const setDraft = vi.fn()
     const Fill = componentFor(registrations, 'conversation.input.overlay')
-    expect(Fill({ sessionId: 'child-9', inputActions: { setDraft } })).toBeNull()
+    const hint = element(Fill({ sessionId: 'child-9', inputActions: { setDraft } }))
     expect(setDraft).toHaveBeenCalledWith('do the thing')
+    expect(hint.props.className).toBe('dshcp-hint')
+    expect(String(element(hint.children[0]).children[0])).toContain('排序方式')
     vi.unstubAllGlobals()
   })
 
@@ -214,6 +217,39 @@ describe('checkpoint client half', () => {
     expect(setDraft).not.toHaveBeenCalled()
     Fill({ sessionId: 'child-9', inputActions: { setDraft }, useSession: () => false })
     expect(setDraft).toHaveBeenCalledWith('the prompt')
+    vi.unstubAllGlobals()
+  })
+
+  it('shows the ordering hint once and stays quiet after dismissal', async () => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+    })
+    const { registrations } = setup()
+    const rewound = (childId: string) => vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        value: { childSessionId: childId, promptText: 'again', archiveParent: false },
+      }),
+    }))
+    vi.stubGlobal('fetch', rewound('child-1'))
+
+    const Rule = componentFor(registrations, 'conversation.chat.turnTail')
+    const Fill = componentFor(registrations, 'conversation.input.overlay')
+    await (element(Rule({ turn: { turn: 2 }, seq: 11, sessionId: 's-1' })).props.onClick as () => Promise<void>)()
+
+    const hint = element(Fill({ sessionId: 'child-1', inputActions: { setDraft: vi.fn() } }))
+    expect(hint.props.className).toBe('dshcp-hint')
+    const close = element(hint.children[1])
+    ;(close.props.onClick as () => void)()
+    expect(store.get('dsh-checkpoint:order-hint-dismissed')).toBe('1')
+
+    // A later rewind in the same browser no longer queues the hint.
+    vi.stubGlobal('fetch', rewound('child-2'))
+    await (element(Rule({ turn: { turn: 2 }, seq: 11, sessionId: 's-1' })).props.onClick as () => Promise<void>)()
+    expect(Fill({ sessionId: 'child-2', inputActions: { setDraft: vi.fn() } })).toBeNull()
     vi.unstubAllGlobals()
   })
 

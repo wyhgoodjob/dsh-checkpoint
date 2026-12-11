@@ -30,6 +30,37 @@ window.__ModuleLoader__.load({
     /** Child session id -> prompt text to refill once that session's composer mounts. */
     const pendingDrafts = new Map()
 
+    /**
+     * One-time ordering hint. DSH switches the sidebar to "Manual" order after a
+     * drag, and that browser-local list appends every session it has never seen,
+     * so a rewound conversation can land at the bottom. The plugin can only set
+     * the workspace account order; this tells the user about the switch once.
+     */
+    const ORDER_HINT_KEY = 'dsh-checkpoint:order-hint-dismissed'
+    let orderHintFor
+
+    function orderHintWanted() {
+      try {
+        return typeof localStorage === 'undefined' || localStorage.getItem(ORDER_HINT_KEY) !== '1'
+      } catch {
+        return false
+      }
+    }
+
+    function queueOrderHint(childId) {
+      if (!orderHintWanted()) return
+      orderHintFor = childId
+    }
+
+    function dismissOrderHint() {
+      orderHintFor = undefined
+      try {
+        localStorage.setItem(ORDER_HINT_KEY, '1')
+      } catch {
+        // private mode: the hint simply comes back next session
+      }
+    }
+
     const CSS = `
 .dshcp-rule{display:flex;align-items:center;gap:8px;height:20px;margin:2px 0 10px;cursor:pointer;color:var(--dsw-alias-label-secondary,currentColor)}
 .dshcp-rule[data-busy="true"]{cursor:progress}
@@ -40,6 +71,9 @@ window.__ModuleLoader__.load({
 .dshcp-label{font:var(--dsw-font-xxs-12,11px/1.4 system-ui);white-space:nowrap}
 .dshcp-error{font:var(--dsw-font-xxs-12,11px/1.4 system-ui);color:var(--dsw-alias-label-danger,inherit);white-space:nowrap;max-width:40ch;overflow:hidden;text-overflow:ellipsis}
 .dshcp-rule:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:4px}
+.dshcp-hint{display:flex;align-items:center;gap:8px;margin:6px 2px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.10));color:var(--dsw-alias-label-secondary,inherit);font:var(--dsw-font-xxs-12,11px/1.5 system-ui)}
+.dshcp-hint-text{flex:1;min-width:0}
+.dshcp-hint-close{appearance:none;background:none;border:none;padding:0 2px;cursor:pointer;color:inherit;font-size:14px;line-height:1}
 `
 
     function ensureCss() {
@@ -143,6 +177,7 @@ window.__ModuleLoader__.load({
               if (typeof value.promptText === 'string' && value.promptText.length > 0) {
                 pendingDrafts.set(value.childSessionId, value.promptText)
               }
+              queueOrderHint(value.childSessionId)
               const opened = await openChild(value.childSessionId)
               if (!opened) {
                 setError('restored, but the new conversation could not be opened')
@@ -191,6 +226,7 @@ window.__ModuleLoader__.load({
         const blank = typeof props.useSession === 'function'
           ? props.useSession(snapshot => snapshot.blank === true)
           : false
+        const [hintClosed, setHintClosed] = React.useState(false)
         React.useEffect(() => {
           if (blank) return
           if (sessionId === undefined || inputActions === undefined) return
@@ -206,7 +242,24 @@ window.__ModuleLoader__.load({
             console.error('dsh-checkpoint: could not refill the composer', failure)
           }
         }, [sessionId, inputActions, blank])
-        return null
+
+        const showHint = !hintClosed
+          && sessionId !== undefined
+          && sessionId === orderHintFor
+        if (!showHint) return null
+        return h('div', { className: 'dshcp-hint', role: 'status' },
+          h('span', { className: 'dshcp-hint-text' },
+            '新会话如果排在侧栏末尾，把「视图选项 → 排序方式」切回「最近更新」；DSH 拖动过会话后会一直停在「手动排序」。'),
+          h('button', {
+            type: 'button',
+            className: 'dshcp-hint-close',
+            'aria-label': '关闭提示',
+            title: '不再提示',
+            onClick: () => {
+              setHintClosed(true)
+              dismissOrderHint()
+            },
+          }, '×'))
       }
 
       // `slots.inject` already owns a nested effect for the declaration lifetime,

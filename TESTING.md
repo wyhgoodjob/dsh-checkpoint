@@ -78,7 +78,8 @@ repository**:
 2. Hover the rule under the last turn and click it. Expect: the second file
    disappears, the first stays, the UI switches to a new conversation whose
    transcript ends where that prompt began, the composer holds that prompt's
-   exact text, and the rewound conversation leaves the sidebar (archived).
+   exact text, the rewound conversation leaves the sidebar (archived), and a
+   one-time hint about sidebar ordering appears above the composer.
    Restore it from the sidebar's "All conversations (show archived)" filter.
 3. Edit the refilled text and send. The new turn starts from the rewound
    conversation.

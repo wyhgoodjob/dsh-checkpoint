@@ -62,6 +62,9 @@ Two DSH behaviours decide that position, and neither is obvious:
 The flat list in Manual order is browser-local and cannot be changed by a plugin.
 Set **View options → Order by → Last updated** to get the new conversation on top.
 
+The first rewind in a browser also shows a one-time hint above the composer
+saying the same thing; dismiss it with × and it does not come back.
+
 ### Model-facing APIs
 
 The same snapshots are exposed to the agent:
