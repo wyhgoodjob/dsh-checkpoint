@@ -78,15 +78,17 @@ repository**:
 2. Hover the rule under the last turn and click it. Expect: the second file
    disappears, the first stays, the UI switches to a new conversation whose
    transcript ends where that prompt began, the composer holds that prompt's
-   exact text, the rewound conversation leaves the sidebar (archived), and a
-   one-time hint about sidebar ordering appears above the composer.
+   exact text, the rewound conversation leaves the sidebar (archived), a receipt
+   above the composer reports how many files were rewritten with the undo
+   command, and a one-time hint about sidebar ordering appears beside it.
    Restore it from the sidebar's "All conversations (show archived)" filter.
 3. Edit the refilled text and send. The new turn starts from the rewound
    conversation.
 4. The first message of a session has no earlier state, so its rule reports
    `this is the first message of the session` and does nothing.
-5. The new conversation is titled after the old one: `… - V2` on the first
-   rewind, `… - V3` when that child is rewound again.
+5. The new conversation is titled after the old one (`… - V2` on the first
+   rewind, `… - V3` when that child is rewound again) and carries a `↩` marker in
+   the sidebar whose tooltip names the source and turn.
 6. The model-facing path still works: `checkpoint_list`, `checkpoint_restore`,
    and `/checkpoint <turn>` rewind to a turn's *end*, which is the older
    semantic. `checkpoint_restore(-1)` undoes the last file restore.

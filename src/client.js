@@ -39,6 +39,51 @@ window.__ModuleLoader__.load({
     const ORDER_HINT_KEY = 'dsh-checkpoint:order-hint-dismissed'
     let orderHintFor
 
+    /**
+     * Restore receipt: a rewind rewrites every tracked file in the worktree, and
+     * nothing else in the UI says so. Carried into the new conversation's
+     * composer, where the user can also read the undo id.
+     */
+    let restoreNoticeFor
+    let restoreNoticeText
+
+    /**
+     * Durable (per-browser) memory of the rewinds, so the sidebar can mark a
+     * conversation as "rewound from …" even after a reload. Capped because it is
+     * only a hint: the host index and lineage files stay the source of truth.
+     */
+    const REWINDS_KEY = 'dsh-checkpoint:rewinds'
+    const REWINDS_MAX = 30
+
+    function readRewinds() {
+      try {
+        if (typeof localStorage === 'undefined') return {}
+        const parsed = JSON.parse(localStorage.getItem(REWINDS_KEY) ?? '{}')
+        return parsed !== null && typeof parsed === 'object' ? parsed : {}
+      } catch {
+        return {}
+      }
+    }
+
+    function rememberRewind(entry) {
+      try {
+        if (typeof localStorage === 'undefined') return
+        const all = readRewinds()
+        all[entry.id] = entry
+        const ids = Object.keys(all).sort((a, b) => (all[b].at ?? 0) - (all[a].at ?? 0)).slice(0, REWINDS_MAX)
+        const trimmed = {}
+        for (const id of ids) trimmed[id] = all[id]
+        localStorage.setItem(REWINDS_KEY, JSON.stringify(trimmed))
+      } catch {
+        // private mode: the receipt still renders for this session
+      }
+    }
+
+    function rewindOf(sessionId) {
+      const all = readRewinds()
+      return all[sessionId]
+    }
+
     function orderHintWanted() {
       try {
         return typeof localStorage === 'undefined' || localStorage.getItem(ORDER_HINT_KEY) !== '1'
@@ -74,6 +119,7 @@ window.__ModuleLoader__.load({
 .dshcp-hint{display:flex;align-items:center;gap:8px;margin:6px 2px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.10));color:var(--dsw-alias-label-secondary,inherit);font:var(--dsw-font-xxs-12,11px/1.5 system-ui)}
 .dshcp-hint-text{flex:1;min-width:0}
 .dshcp-hint-close{appearance:none;background:none;border:none;padding:0 2px;cursor:pointer;color:inherit;font-size:14px;line-height:1}
+.dshcp-rewind-mark{font-size:11px;line-height:1;opacity:.8;color:var(--dsw-alias-label-secondary,currentColor)}
 `
 
     function ensureCss() {
@@ -178,6 +224,23 @@ window.__ModuleLoader__.load({
                 pendingDrafts.set(value.childSessionId, value.promptText)
               }
               queueOrderHint(value.childSessionId)
+              const rewoundTurn = typeof value.turn === 'number' ? value.turn : turnNumber
+              const from = typeof value.sourceTitle === 'string' && value.sourceTitle.length > 0
+                ? `从「${value.sourceTitle}」`
+                : ''
+              rememberRewind({
+                id: value.childSessionId,
+                turn: rewoundTurn,
+                ...(from === '' ? {} : { from: value.sourceTitle }),
+                at: Date.now(),
+              })
+              const restoredCount = Array.isArray(value.restored) ? value.restored.length : 0
+              restoreNoticeFor = value.childSessionId
+              restoreNoticeText = [
+                `${from}第 ${rewoundTurn} 轮回退`,
+                restoredCount > 0 ? `还原 ${restoredCount} 个文件` : '',
+                typeof value.undoPoint === 'number' ? `撤销：/checkpoint ${value.undoPoint}` : '',
+              ].filter(part => part.length > 0).join(' · ')
               const opened = await openChild(value.childSessionId)
               if (!opened) {
                 setError('restored, but the new conversation could not be opened')
@@ -217,6 +280,20 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dshcp-line' }))
       }
 
+      /** Marks a conversation that was produced by a rewind, with its origin. */
+      function RewindMark(props) {
+        const sessionId = props.sessionId
+        if (sessionId === undefined) return null
+        const entry = rewindOf(String(sessionId))
+        if (entry === undefined) return null
+        const from = typeof entry.from === 'string' && entry.from.length > 0 ? `「${entry.from}」` : ''
+        return h('span', {
+          className: 'dshcp-rewind-mark',
+          title: `回退自${from}第 ${entry.turn} 轮`,
+          'aria-label': `回退自${from}第 ${entry.turn} 轮`,
+        }, '↩')
+      }
+
       function DraftFiller(props) {
         const sessionId = props.sessionId
         const inputActions = props.inputActions
@@ -227,6 +304,7 @@ window.__ModuleLoader__.load({
           ? props.useSession(snapshot => snapshot.blank === true)
           : false
         const [hintClosed, setHintClosed] = React.useState(false)
+        const [noticeClosed, setNoticeClosed] = React.useState(false)
         React.useEffect(() => {
           if (blank) return
           if (sessionId === undefined || inputActions === undefined) return
@@ -243,23 +321,43 @@ window.__ModuleLoader__.load({
           }
         }, [sessionId, inputActions, blank])
 
-        const showHint = !hintClosed
+        const parts = []
+        if (!noticeClosed
           && sessionId !== undefined
-          && sessionId === orderHintFor
-        if (!showHint) return null
-        return h('div', { className: 'dshcp-hint', role: 'status' },
-          h('span', { className: 'dshcp-hint-text' },
-            '新会话如果排在侧栏末尾，把「视图选项 → 排序方式」切回「最近更新」；DSH 拖动过会话后会一直停在「手动排序」。'),
-          h('button', {
-            type: 'button',
-            className: 'dshcp-hint-close',
-            'aria-label': '关闭提示',
-            title: '不再提示',
-            onClick: () => {
-              setHintClosed(true)
-              dismissOrderHint()
-            },
-          }, '×'))
+          && sessionId === restoreNoticeFor
+          && typeof restoreNoticeText === 'string') {
+          parts.push(h('div', { className: 'dshcp-hint', role: 'status', key: 'restore' },
+            h('span', { className: 'dshcp-hint-text' }, restoreNoticeText),
+            h('button', {
+              type: 'button',
+              className: 'dshcp-hint-close',
+              'aria-label': '关闭提示',
+              onClick: () => {
+                setNoticeClosed(true)
+                restoreNoticeFor = undefined
+                restoreNoticeText = undefined
+              },
+            }, '×')))
+        }
+        if (!hintClosed
+          && sessionId !== undefined
+          && sessionId === orderHintFor) {
+          parts.push(h('div', { className: 'dshcp-hint', role: 'status', key: 'order' },
+            h('span', { className: 'dshcp-hint-text' },
+              '新会话如果排在侧栏末尾，把「视图选项 → 排序方式」切回「最近更新」；DSH 拖动过会话后会一直停在「手动排序」。'),
+            h('button', {
+              type: 'button',
+              className: 'dshcp-hint-close',
+              'aria-label': '关闭提示',
+              title: '不再提示',
+              onClick: () => {
+                setHintClosed(true)
+                dismissOrderHint()
+              },
+            }, '×')))
+        }
+        if (parts.length === 0) return null
+        return h('div', { className: 'dshcp-stack' }, ...parts)
       }
 
       // `slots.inject` already owns a nested effect for the declaration lifetime,
@@ -271,6 +369,12 @@ window.__ModuleLoader__.load({
         order: 1000,
         label: '回到这条消息',
       }, RewindRule))
+
+      slots.inject('sidebar.session.row.leading', () => slots.register({
+        name: 'sidebar.session.row.leading',
+        id: 'dsh-checkpoint:rewind-mark',
+        order: 100,
+      }, RewindMark))
 
       slots.inject('conversation.input.overlay', () => slots.register({
         name: 'conversation.input.overlay',

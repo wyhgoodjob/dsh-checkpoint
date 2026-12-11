@@ -98,9 +98,14 @@ describe('checkpoint client half', () => {
 
   it('contributes the rewind rule and the composer refill', () => {
     const { injected, registrations } = setup()
-    expect(injected).toEqual(['conversation.chat.turnTail', 'conversation.input.overlay'])
+    expect(injected).toEqual([
+      'conversation.chat.turnTail',
+      'sidebar.session.row.leading',
+      'conversation.input.overlay',
+    ])
     expect(registrations.map(entry => entry.options.id)).toEqual([
       'dsh-checkpoint:rewind',
+      'dsh-checkpoint:rewind-mark',
       'dsh-checkpoint:draft',
     ])
   })
@@ -121,7 +126,15 @@ describe('checkpoint client half', () => {
       ok: true,
       json: async () => ({
         ok: true,
-        value: { childSessionId: 'child-9', promptText: 'do the thing', restored: ['a.txt'], archiveParent: true },
+        value: {
+          childSessionId: 'child-9',
+          promptText: 'do the thing',
+          restored: ['a.txt', 'b.txt'],
+          undoPoint: -3,
+          turn: 2,
+          sourceTitle: 'Fix login',
+          archiveParent: true,
+        },
       }),
     }))
     vi.stubGlobal('fetch', fetchMock)
@@ -141,13 +154,18 @@ describe('checkpoint client half', () => {
     expect(openSession.mock.invocationCallOrder[0]).toBeLessThan(archiveSession.mock.invocationCallOrder[0]!)
 
     // The refill entry applies the stashed prompt to the session just opened,
-    // and shows the one-time ordering hint next to the composer.
+    // reports how many files the rewind rewrote (with its undo id), and shows the
+    // one-time ordering hint next to the composer.
     const setDraft = vi.fn()
     const Fill = componentFor(registrations, 'conversation.input.overlay')
-    const hint = element(Fill({ sessionId: 'child-9', inputActions: { setDraft } }))
+    const stack = element(Fill({ sessionId: 'child-9', inputActions: { setDraft } }))
     expect(setDraft).toHaveBeenCalledWith('do the thing')
-    expect(hint.props.className).toBe('dshcp-hint')
-    expect(String(element(hint.children[0]).children[0])).toContain('排序方式')
+    expect(stack.props.className).toBe('dshcp-stack')
+    const lines = stack.children.map(child => String(element(element(child).children[0]).children[0]))
+    expect(lines[0]).toContain('从「Fix login」第 2 轮回退')
+    expect(lines[0]).toContain('还原 2 个文件')
+    expect(lines[0]).toContain('/checkpoint -3')
+    expect(lines[1]).toContain('排序方式')
     vi.unstubAllGlobals()
   })
 
@@ -240,16 +258,53 @@ describe('checkpoint client half', () => {
     const Fill = componentFor(registrations, 'conversation.input.overlay')
     await (element(Rule({ turn: { turn: 2 }, seq: 11, sessionId: 's-1' })).props.onClick as () => Promise<void>)()
 
-    const hint = element(Fill({ sessionId: 'child-1', inputActions: { setDraft: vi.fn() } }))
+    const stack = element(Fill({ sessionId: 'child-1', inputActions: { setDraft: vi.fn() } }))
+    // [receipt, hint] — the receipt always accompanies a rewind.
+    const hint = element(stack.children[1])
     expect(hint.props.className).toBe('dshcp-hint')
     const close = element(hint.children[1])
     ;(close.props.onClick as () => void)()
     expect(store.get('dsh-checkpoint:order-hint-dismissed')).toBe('1')
 
-    // A later rewind in the same browser no longer queues the hint.
+    // A later rewind in the same browser no longer queues the ordering hint; the
+    // restore receipt still appears, because it describes this rewind.
     vi.stubGlobal('fetch', rewound('child-2'))
     await (element(Rule({ turn: { turn: 2 }, seq: 11, sessionId: 's-1' })).props.onClick as () => Promise<void>)()
-    expect(Fill({ sessionId: 'child-2', inputActions: { setDraft: vi.fn() } })).toBeNull()
+    const later = element(Fill({ sessionId: 'child-2', inputActions: { setDraft: vi.fn() } }))
+    const laterLines = later.children.map(child => String(element(element(child).children[0]).children[0]))
+    expect(laterLines.some(line => line.includes('排序方式'))).toBe(false)
+    expect(laterLines.some(line => line.includes('回退'))).toBe(true)
+    vi.unstubAllGlobals()
+  })
+
+  it('marks the rewound conversation in the sidebar with its origin', async () => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+    })
+    const { registrations } = setup()
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        value: {
+          childSessionId: 'child-9',
+          promptText: 'again',
+          restored: [],
+          turn: 6,
+          sourceTitle: 'Fix login',
+        },
+      }),
+    })))
+    const Rule = componentFor(registrations, 'conversation.chat.turnTail')
+    await (element(Rule({ turn: { turn: 6 }, seq: 21, sessionId: 's-1' })).props.onClick as () => Promise<void>)()
+
+    const Mark = componentFor(registrations, 'sidebar.session.row.leading')
+    const marker = element(Mark({ sessionId: 'child-9' }))
+    expect(marker.props.className).toBe('dshcp-rewind-mark')
+    expect(String(marker.props.title)).toContain('回退自「Fix login」第 6 轮')
+    expect(Mark({ sessionId: 'another-session' })).toBeNull()
     vi.unstubAllGlobals()
   })
 

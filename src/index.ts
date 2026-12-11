@@ -134,6 +134,10 @@ export interface RewindOutcome {
   childSessionId?: string
   /** The rewound user message text, for refilling the composer. */
   promptText: string
+  /** The rewound turn, echoed so the client can name the starting point. */
+  turn: number
+  /** Title of the conversation that was rewound, when it had one. */
+  sourceTitle?: string
   /** Negative undo id for the pre-rewind snapshot. */
   undoPoint?: number
   /** Whether the browser half should archive the source session after opening the child. */
@@ -581,6 +585,19 @@ export function apply(ctx: Context, input?: Config | null): void {
    * yields `Fix login - V3`. The title service is optional and the rename is
    * cosmetic, so every failure is contained.
    */
+  function titleOf(session: Session): string | undefined {
+    const titles = (ctx as unknown as { get(name: string): unknown }).get('sessionTitle') as
+      | { get(session: Session): { title?: string } | undefined }
+      | undefined
+    if (titles === undefined || typeof titles.get !== 'function') return undefined
+    try {
+      const title = titles.get(session)?.title
+      return typeof title === 'string' && title.trim().length > 0 ? title : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   function versionChildTitle(parent: Session, childId: string): void {
     if (config.renameForkedSession === false) return
     const titles = (ctx as unknown as { get(name: string): unknown }).get('sessionTitle') as
@@ -591,7 +608,7 @@ export function apply(ctx: Context, input?: Config | null): void {
       | undefined
     if (titles === undefined || typeof titles.get !== 'function' || typeof titles.rename !== 'function') return
     try {
-      const source: string | undefined = titles.get(parent)?.title
+      const source = titleOf(parent)
       if (source === undefined || source.trim().length === 0) return
       const child = ctx.sessions.get(childId as never)
       if (child === undefined) return
@@ -679,6 +696,8 @@ export function apply(ctx: Context, input?: Config | null): void {
       restored,
       ...childSessionId === undefined ? {} : { childSessionId },
       promptText: point.promptText ?? point.label ?? '',
+      turn,
+      ...titleOf(session) === undefined ? {} : { sourceTitle: titleOf(session) },
       archiveParent: config.archiveParentAfterRewind !== false,
       ...undoPoint === undefined ? {} : { undoPoint },
     }

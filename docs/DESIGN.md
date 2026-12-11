@@ -98,7 +98,7 @@ turnTail rule click
   └─ POST /api/dsh-checkpoint { endpoint: "rewind", sessionId, turn }
        └─ Host: restore preTreeHash → fork at previous.endSeq → push undo
             └─ { restored, childSessionId, promptText, undoPoint }
-  └─ open the child session, stash promptText
+  └─ open the child session, stash promptText, remember the origin per browser
        ├─ archive the source conversation (`archiveParentAfterRewind`, default on)
        └─ composer mounts for the child (and the session is no longer blank)
             └─ inputActions.setDraft(promptText)
@@ -113,7 +113,10 @@ turnTail rule click
 // request
 { endpoint: 'rewind', sessionId: string, turn: number }
 // success
-{ ok: true, value: { restored: string[], childSessionId?: string, promptText: string, undoPoint?: number, archiveParent: boolean } }
+{ ok: true, value: {
+    restored: string[], childSessionId?: string, promptText: string,
+    turn: number, sourceTitle?: string, undoPoint?: number, archiveParent: boolean,
+  } }
 // failure
 { ok: false, error: { message: string } }
 ```
@@ -138,6 +141,13 @@ Rules:
   title) yields `- V3`. DSH's own client fork increments a trailing `(n)`
   instead; the conventions do not collide because the plugin never writes `(n)`.
   `renameForkedSession: false` opts out.
+- The route also returns `restored`, `undoPoint`, `turn`, and the source title,
+  which the composer entry renders as a receipt ("从「X」第 N 轮回退 · 还原 K 个文件 ·
+  撤销：/checkpoint -U"): a rewind rewrites every tracked file, and nothing else in
+  the UI says so. The same four fields feed a `↩` marker in
+  `sidebar.session.row.leading` (`replaceRisk: none`), durable per browser through
+  `localStorage['dsh-checkpoint:rewinds']` (capped at 30 entries). Ignored files never participate because the snapshot stages through
+  `git add --all`, which honours `.gitignore`.
 - `archiveParent` reports `config.archiveParentAfterRewind !== false`. The browser
   half archives the source only after the child is on screen, and tolerates a
   refusal: DSH refuses to archive a session with running work, and stopping work

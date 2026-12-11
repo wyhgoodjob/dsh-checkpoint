@@ -44,7 +44,9 @@ dsh plugin --profile web remove dsh-checkpoint
 
 1. Send two prompts, each making a file change.
 2. Hover the dashed rule under the last turn — the scissors and "回到这条消息" appear.
-3. Click it. The second change disappears, the first stays, the view switches to a new conversation seeded at that point, the composer holds that prompt's text, and the old conversation leaves the sidebar (archived — see the "All conversations (show archived)" filter in the sidebar).
+3. Click it. The second change disappears, the first stays, the view switches to a new conversation seeded at that point, the composer holds that prompt's text, the old conversation leaves the sidebar (archived — see the "All conversations (show archived)" filter in the sidebar), and a receipt above the composer reports how many files were rewritten with the undo command.
+   The new conversation also carries a `↩` marker in the sidebar whose tooltip names the source and the turn it was cut from.
+   A rewind rewrites **every tracked file** in the worktree to that snapshot, including content you committed after the turn. In a repository you are actively developing, commit first; `git checkout HEAD -- .` restores the committed state afterwards. Ignored files (`node_modules`, build output) are never touched.
 4. Edit the text and send: the new turn starts from the rewound conversation.
 
 The first message of a session has no earlier state, so its rule reports that and does nothing.
