@@ -3,9 +3,9 @@
 A rewind rule for [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/) (DSH) conversations.
 
 Every completed turn in the Web UI ends with a dashed rule and a gray scissors.
-Click it and that prompt's turn is undone:
+Click it, choose whether files should move, and that prompt's turn is undone:
 
-- **files** — the worktree goes back to the state that message was sent from, restored from a git snapshot kept outside your repository;
+- **files (optional)** — you decide per rewind whether the worktree goes back to the state that message was sent from, restored from a git snapshot kept outside your repository;
 - **conversation** — you continue in a fork cut just before that turn, so the later messages are no longer in context (nothing is deleted from the original log);
 - **your words** — the original prompt is back in the composer, ready to edit and send again;
 - **its name** — the new conversation is titled `Title - V2`, so the two branches stay distinguishable (`- V3` when you rewind a V2).
@@ -14,7 +14,7 @@ Click it and that prompt's turn is undone:
 
 | | |
 |---|---|
-| Web client | a dashed rule with a scissors at the end of every completed turn |
+| Web client | a dashed rule with a scissors at the end of every completed turn, asking conversation-only or with files |
 | Model tools | `checkpoint_list`, `checkpoint_restore` |
 | Human command | `/checkpoint <turn>` (`-1` undoes the last file restore) |
 | Storage | an isolated git object database per session; your repo gets no commits, branches or refs |
@@ -44,9 +44,12 @@ dsh plugin --profile web remove dsh-checkpoint
 
 1. Send two prompts, each making a file change.
 2. Hover the dashed rule under the last turn — the scissors and "回到这条消息" appear.
-3. Click it. The second change disappears, the first stays, the view switches to a new conversation seeded at that point, the composer holds that prompt's text, the old conversation leaves the sidebar (archived — see the "All conversations (show archived)" filter in the sidebar), and a receipt above the composer reports how many files were rewritten with the undo command.
+3. Click it and pick one of the two buttons:
+   - **只回退对话 / Conversation only** — fork only; every file stays exactly as you left it;
+   - **同时还原文件 / Also restore files** — additionally rewrite tracked files to that snapshot (this button is offered only in a git worktree).
+   Either way the view switches to a new conversation seeded at that point, the composer holds that prompt's text, the old conversation leaves the sidebar (archived — see the "All conversations (show archived)" filter), and a receipt above the composer says where you came from and, when files moved, how many with the undo command.
    The new conversation also carries a `↩` marker in the sidebar whose tooltip names the source and the turn it was cut from.
-   A rewind rewrites **every tracked file** in the worktree to that snapshot, including content you committed after the turn. In a repository you are actively developing, commit first; `git checkout HEAD -- .` restores the committed state afterwards. Ignored files (`node_modules`, build output) are never touched.
+   Restoring files rewrites **every tracked file** in the worktree to that snapshot, including content you committed after the turn. In a repository you are actively developing, commit first; `git checkout HEAD -- .` restores the committed state afterwards. Ignored files (`node_modules`, build output) are never touched.
 4. Edit the text and send: the new turn starts from the rewound conversation.
 
 The first message of a session has no earlier state, so its rule reports that and does nothing.

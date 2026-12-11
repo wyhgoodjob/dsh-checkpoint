@@ -130,6 +130,8 @@ interface SessionState {
 export interface RewindOutcome {
   /** Paths the file restore deleted or rewrote. */
   restored: string[]
+  /** Whether the caller asked for the file layer at all. */
+  filesRestored: boolean
   /** Child session to open, absent when the fork was refused. */
   childSessionId?: string
   /** The rewound user message text, for refilling the composer. */
@@ -659,7 +661,11 @@ export function apply(ctx: Context, input?: Config | null): void {
    * This is the browser half's action; `performRestore` keeps the model-facing
    * "jump to a completed turn" semantics.
    */
-  const rewindToPrompt = async (session: Session, turn: number): Promise<RewindOutcome> => {
+  const rewindToPrompt = async (
+    session: Session,
+    turn: number,
+    options: { restoreFiles: boolean },
+  ): Promise<RewindOutcome> => {
     const state = await ensureState(session)
     const points = mergedPoints(state)
     const position = points.findIndex(record => record.turn === turn)
@@ -682,7 +688,7 @@ export function apply(ctx: Context, input?: Config | null): void {
     let restored: string[] = []
     let undoPoint: number | undefined
     const target = point.preTreeHash ?? previous?.treeHash ?? null
-    if (state.isGitRepo && state.store !== null && target !== null) {
+    if (options.restoreFiles && state.isGitRepo && state.store !== null && target !== null) {
       for (const objectsDir of ancestorObjectDirs(state.sessionId)) state.store.addAlternate(objectsDir)
       const preRevert = await state.store.track()
       restored = await state.store.restore(target, preRevert)
@@ -694,6 +700,7 @@ export function apply(ctx: Context, input?: Config | null): void {
     const childSessionId = await forkAt(session, state, boundary, previous?.turn ?? 0)
     return {
       restored,
+      filesRestored: options.restoreFiles,
       ...childSessionId === undefined ? {} : { childSessionId },
       promptText: point.promptText ?? point.label ?? '',
       turn,
@@ -727,16 +734,29 @@ export function apply(ctx: Context, input?: Config | null): void {
       requestBody: 'buffered',
       fetch: async (request) => {
         try {
-          const body = await request.json() as { endpoint?: unknown; sessionId?: unknown; turn?: unknown }
-          if (body.endpoint !== 'rewind') return json({ ok: false, error: { message: `unknown endpoint: ${String(body.endpoint)}` } })
+          const body = await request.json() as {
+            endpoint?: unknown
+            sessionId?: unknown
+            turn?: unknown
+            restoreFiles?: unknown
+          }
           const sessionId = String(body.sessionId ?? '')
+          const session = sessionId.length === 0 ? undefined : ctx.sessions.get(sessionId as never)
+          if (session === undefined) return json({ ok: false, error: { message: 'that session is not live on this host' } })
+          if (body.endpoint === 'status') {
+            // Lets the browser ask whether "also restore files" is a real choice.
+            const state = await ensureState(session)
+            return json({ ok: true, value: { isGitRepo: state.isGitRepo } })
+          }
+          if (body.endpoint !== 'rewind') return json({ ok: false, error: { message: `unknown endpoint: ${String(body.endpoint)}` } })
           const turn = Number(body.turn)
-          if (sessionId.length === 0 || !Number.isSafeInteger(turn) || turn <= 0) {
+          if (!Number.isSafeInteger(turn) || turn <= 0) {
             return json({ ok: false, error: { message: 'sessionId and a positive turn are required' } })
           }
-          const session = ctx.sessions.get(sessionId as never)
-          if (session === undefined) return json({ ok: false, error: { message: 'that session is not live on this host' } })
-          return json({ ok: true, value: await rewindToPrompt(session, turn) })
+          return json({
+            ok: true,
+            value: await rewindToPrompt(session, turn, { restoreFiles: body.restoreFiles !== false }),
+          })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           ctx.logger.warn(`checkpoint: rewind request failed: ${message}`)

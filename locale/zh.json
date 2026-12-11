@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "会话回退（Checkpoint）",
+    "description": "把对话回退到任意一条用户消息：可选择同时还原它改过的文件，在该点分叉出新对话，并把原文放回输入框。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

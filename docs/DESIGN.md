@@ -95,7 +95,9 @@ never overwrite them.
 
 ```text
 turnTail rule click
-  └─ POST /api/dsh-checkpoint { endpoint: "rewind", sessionId, turn }
+  └─ POST /api/dsh-checkpoint { endpoint: "status", sessionId }   // is this a git worktree?
+  └─ the rule expands: 只回退对话 | 同时还原文件 (only when the status said git)
+  └─ POST /api/dsh-checkpoint { endpoint: "rewind", sessionId, turn, restoreFiles }
        └─ Host: restore preTreeHash → fork at previous.endSeq → push undo
             └─ { restored, childSessionId, promptText, undoPoint }
   └─ open the child session, stash promptText, remember the origin per browser
@@ -110,11 +112,13 @@ turnTail rule click
 `ctx.inject(['connection'])` — headless compositions never see it.
 
 ```ts
-// request
-{ endpoint: 'rewind', sessionId: string, turn: number }
+// status
+{ endpoint: 'status', sessionId: string } -> { ok: true, value: { isGitRepo: boolean } }
+// request (restoreFiles defaults to true for API callers; the browser always sends it)
+{ endpoint: 'rewind', sessionId: string, turn: number, restoreFiles?: boolean }
 // success
 { ok: true, value: {
-    restored: string[], childSessionId?: string, promptText: string,
+    restored: string[], filesRestored: boolean, childSessionId?: string, promptText: string,
     turn: number, sourceTitle?: string, undoPoint?: number, archiveParent: boolean,
   } }
 // failure
@@ -128,7 +132,11 @@ Rules:
   The first message of a session has no earlier boundary and is refused.
 - The file target is the turn's `preTreeHash`, falling back to the previous
   turn's post-tree. When neither exists (non-git workspace) files are untouched
-  and only the conversation forks.
+  and only the conversation forks. `restoreFiles: false` skips the file layer
+  entirely, including the undo record, so the worktree is provably untouched.
+- One rewind runs at a time: a second click is ignored while the first is opening,
+  and the new view gets a short settle window. Two overlapping navigations leave
+  two conversation views painted until a reload.
 - The lineage bound written for the child is the previous turn, so the child can
   still rewind to anything the parent captured.
 - After the fork the plugin puts the child first in its workspace account
@@ -236,6 +244,16 @@ Verified against the installed DSH `0.2.2-rc.5`; re-verify after upgrading.
     The README tells the user to switch back to "Last updated".
 - `Session.header.cwd` is the *original project* from 0.2.1 on. Sessions that use
   `working_directory({ cd })` would need `ctx.workingDirectory.get(session)`.
+
+## Packaging notes
+
+- `dsh.bundle.patch` inserts the loader row, so `dsh plugin add` activates it.
+- `locale/en.json` and `locale/zh.json` carry `meta.title`, `meta.description`, and
+  `meta.detail`. Without a `meta.detail` the Plugins page falls back to the package
+  README, which is English-only; each locale therefore points at its own
+  `docs/DETAIL.md` / `docs/DETAIL.zh.md`. `locale` and `docs` are in `files`.
+- The browser half is a copied classic script (`scripts/build-client.mjs`), not a
+  `tsc` emit.
 
 ## Version history
 

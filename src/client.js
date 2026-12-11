@@ -48,6 +48,13 @@ window.__ModuleLoader__.load({
     let restoreNoticeText
 
     /**
+     * One rewind at a time. Two overlapping navigation requests leave two
+     * conversation views painted until a reload, so a second click is ignored
+     * while the first is opening, and the view is given a moment to settle.
+     */
+    let rewindInFlight = false
+
+    /**
      * Durable (per-browser) memory of the rewinds, so the sidebar can mark a
      * conversation as "rewound from …" even after a reload. Capped because it is
      * only a hint: the host index and lineage files stay the source of truth.
@@ -115,6 +122,10 @@ window.__ModuleLoader__.load({
 .dshcp-rule:hover .dshcp-mark,.dshcp-rule:focus-visible .dshcp-mark{opacity:1}
 .dshcp-label{font:var(--dsw-font-xxs-12,11px/1.4 system-ui);white-space:nowrap}
 .dshcp-error{font:var(--dsw-font-xxs-12,11px/1.4 system-ui);color:var(--dsw-alias-label-danger,inherit);white-space:nowrap;max-width:40ch;overflow:hidden;text-overflow:ellipsis}
+.dshcp-choice{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:-4px 0 10px;padding:6px 8px;border-radius:8px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,inherit);font:var(--dsw-font-xxs-12,11px/1.5 system-ui)}
+.dshcp-btn{appearance:none;border:1px solid var(--dsw-alias-border-l2,currentColor);background:transparent;color:inherit;border-radius:6px;padding:2px 8px;cursor:pointer;font:inherit}
+.dshcp-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.16))}
+.dshcp-btn[disabled]{opacity:.5;cursor:default}
 .dshcp-rule:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:4px}
 .dshcp-hint{display:flex;align-items:center;gap:8px;margin:6px 2px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.10));color:var(--dsw-alias-label-secondary,inherit);font:var(--dsw-font-xxs-12,11px/1.5 system-ui)}
 .dshcp-hint-text{flex:1;min-width:0}
@@ -204,7 +215,8 @@ window.__ModuleLoader__.load({
       }
 
       function RewindRule(props) {
-        const [busy, setBusy] = React.useState(false)
+        const [stage, setStage] = React.useState('idle')
+        const [isGitRepo, setIsGitRepo] = React.useState(null)
         const [error, setError] = React.useState(null)
         const turn = props.turn
         const turnNumber = turn !== undefined && turn !== null && typeof turn.turn === 'number'
@@ -212,13 +224,34 @@ window.__ModuleLoader__.load({
           : undefined
         if (turnNumber === undefined || props.sessionId === undefined) return null
 
-        const run = async () => {
-          if (busy) return
-          setBusy(true)
+        const openChoice = async () => {
+          if (stage === 'busy') return
+          if (stage === 'choosing') {
+            setStage('idle')
+            return
+          }
+          setStage('choosing')
+          setError(null)
+          setIsGitRepo(null)
+          try {
+            const value = await rpc('status', { sessionId: props.sessionId })
+            setIsGitRepo(value !== null && value !== undefined && value.isGitRepo === true)
+          } catch {
+            // Unknown means "offer the choice anyway"; the host no-ops the file
+            // layer when the workspace has no snapshot store.
+            setIsGitRepo(true)
+          }
+        }
+
+        const run = async (restoreFiles) => {
+          if (stage === 'busy' || rewindInFlight) return
+          rewindInFlight = true
+          setStage('busy')
           setError(null)
           const parentId = props.sessionId
+          let opened = false
           try {
-            const value = await rpc('rewind', { sessionId: parentId, turn: turnNumber })
+            const value = await rpc('rewind', { sessionId: parentId, turn: turnNumber, restoreFiles })
             if (value && typeof value.childSessionId === 'string') {
               if (typeof value.promptText === 'string' && value.promptText.length > 0) {
                 pendingDrafts.set(value.childSessionId, value.promptText)
@@ -238,10 +271,12 @@ window.__ModuleLoader__.load({
               restoreNoticeFor = value.childSessionId
               restoreNoticeText = [
                 `${from}第 ${rewoundTurn} 轮回退`,
-                restoredCount > 0 ? `还原 ${restoredCount} 个文件` : '',
+                value.filesRestored === false
+                  ? '只回退了对话'
+                  : restoredCount > 0 ? `还原 ${restoredCount} 个文件` : '没有文件改动',
                 typeof value.undoPoint === 'number' ? `撤销：/checkpoint ${value.undoPoint}` : '',
               ].filter(part => part.length > 0).join(' · ')
-              const opened = await openChild(value.childSessionId)
+              opened = await openChild(value.childSessionId)
               if (!opened) {
                 setError('restored, but the new conversation could not be opened')
               } else if (value.archiveParent === true) {
@@ -253,34 +288,70 @@ window.__ModuleLoader__.load({
           } catch (failure) {
             setError(failure instanceof Error ? failure.message : String(failure))
           } finally {
-            setBusy(false)
+            setStage(opened ? 'idle' : 'choosing')
+            // Let the new view finish mounting before another rewind is allowed.
+            if (opened) await delay(400)
+            rewindInFlight = false
           }
         }
 
-        return h('div', {
-          className: 'dshcp-rule',
-          'data-busy': busy ? 'true' : 'false',
-          role: 'button',
-          tabIndex: 0,
-          title: error ?? `回到这条消息发出前的状态（第 ${turnNumber} 轮），并把原文放回输入框；新会话在工作区置顶，侧栏「手动排序」下除外`,
-          onClick: run,
-          onKeyDown: event => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault()
-              void run()
-            }
+        const choiceChildren = stage === 'busy'
+          ? [h('span', { key: 'busy' }, '正在回退…')]
+          : isGitRepo === null
+            ? [h('span', { key: 'probe' }, '正在检查工作区…')]
+            : [
+              h('span', { key: 'lead' }, '回退到这一轮之前：'),
+              h('button', {
+                key: 'chat',
+                type: 'button',
+                className: 'dshcp-btn',
+                onClick: () => { void run(false) },
+              }, '只回退对话'),
+              isGitRepo === true
+                ? h('button', {
+                  key: 'files',
+                  type: 'button',
+                  className: 'dshcp-btn',
+                  onClick: () => { void run(true) },
+                }, '同时还原文件')
+                : null,
+              h('button', {
+                key: 'cancel',
+                type: 'button',
+                className: 'dshcp-btn',
+                onClick: () => { setStage('idle') },
+              }, '取消'),
+            ]
+        const choice = stage === 'idle'
+          ? null
+          : h('div', { className: 'dshcp-choice', role: 'group' }, ...choiceChildren)
+
+        return h('div', { className: 'dshcp-rule-wrap' },
+          h('div', {
+            className: 'dshcp-rule',
+            'data-busy': stage === 'busy' ? 'true' : 'false',
+            role: 'button',
+            tabIndex: 0,
+            'aria-expanded': stage === 'idle' ? 'false' : 'true',
+            title: error ?? `回到这条消息发出前的状态（第 ${turnNumber} 轮）；点开后可选择是否同时还原文件`,
+            onClick: () => { void openChoice() },
+            onKeyDown: event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                void openChoice()
+              }
+            },
           },
-        },
-        h('span', { className: 'dshcp-line' }),
-        h('span', { className: 'dshcp-mark' },
-          error === null ? null : h('span', { className: 'dshcp-error', title: error }, error),
-          h(ScissorsIcon, null),
-          h('span', { className: 'dshcp-label' }, busy ? '正在回退…' : '回到这条消息'),
-        ),
-        h('span', { className: 'dshcp-line' }))
+          h('span', { className: 'dshcp-line' }),
+          h('span', { className: 'dshcp-mark' },
+            error === null ? null : h('span', { className: 'dshcp-error', title: error }, error),
+            h(ScissorsIcon, null),
+            h('span', { className: 'dshcp-label' }, stage === 'busy' ? '正在回退…' : '回到这条消息'),
+          ),
+          h('span', { className: 'dshcp-line' })),
+          choice)
       }
 
-      /** Marks a conversation that was produced by a rewind, with its origin. */
       function RewindMark(props) {
         const sessionId = props.sessionId
         if (sessionId === undefined) return null

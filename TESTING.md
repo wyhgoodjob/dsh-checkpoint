@@ -75,8 +75,10 @@ repository**:
 1. Ask the model to make a file change, then send a second prompt that changes
    another file. Each completed turn now ends with a dashed rule and a gray
    scissors that appears on hover — "回到这条消息".
-2. Hover the rule under the last turn and click it. Expect: the second file
-   disappears, the first stays, the UI switches to a new conversation whose
+2. Hover the rule under the last turn and click it: it expands into
+   **只回退对话** / **同时还原文件** (the file button appears only in a git
+   worktree). Pick **同时还原文件**. Expect: the second file disappears, the
+   first stays, the UI switches to a new conversation whose
    transcript ends where that prompt began, the composer holds that prompt's
    exact text, the rewound conversation leaves the sidebar (archived), a receipt
    above the composer reports how many files were rewritten with the undo

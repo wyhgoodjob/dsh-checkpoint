@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Checkpoint rewind",
+    "description": "Rewind a conversation to any user message: optionally restore the files it changed, fork the conversation at that point, and put the prompt back in the composer.",
+    "detail": "docs/DETAIL.md"
+  }
+}
