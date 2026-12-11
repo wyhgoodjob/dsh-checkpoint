@@ -7,7 +7,8 @@ Click it and that prompt's turn is undone:
 
 - **files** — the worktree goes back to the state that message was sent from, restored from a git snapshot kept outside your repository;
 - **conversation** — you continue in a fork cut just before that turn, so the later messages are no longer in context (nothing is deleted from the original log);
-- **your words** — the original prompt is back in the composer, ready to edit and send again.
+- **your words** — the original prompt is back in the composer, ready to edit and send again;
+- **its name** — the new conversation is titled `Title - V2`, so the two branches stay distinguishable (`- V3` when you rewind a V2).
 
 ## What you get
 
@@ -80,6 +81,7 @@ The same snapshots are exposed to the agent:
 | `dataDir` | `<home>/.dsh/checkpoint` | root of the snapshot state |
 | `untrackedFileMaxBytes` | `2097152` (2 MiB) | untracked files at or above this size are skipped |
 | `archiveParentAfterRewind` | `true` | archive the rewound conversation once its fork is open |
+| `renameForkedSession` | `true` | give the fork a versioned title: `Title - V2`, then `Title - V3` |
 
 ```yaml
 - insert:

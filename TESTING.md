@@ -85,7 +85,9 @@ repository**:
    conversation.
 4. The first message of a session has no earlier state, so its rule reports
    `this is the first message of the session` and does nothing.
-5. The model-facing path still works: `checkpoint_list`, `checkpoint_restore`,
+5. The new conversation is titled after the old one: `… - V2` on the first
+   rewind, `… - V3` when that child is rewound again.
+6. The model-facing path still works: `checkpoint_list`, `checkpoint_restore`,
    and `/checkpoint <turn>` rewind to a turn's *end*, which is the older
    semantic. `checkpoint_restore(-1)` undoes the last file restore.
 

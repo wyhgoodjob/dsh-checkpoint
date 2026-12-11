@@ -30,6 +30,9 @@ import {
   GitSnapshotStore,
   type CommandRunner,
 } from './git-snapshot.ts'
+import { versionedTitle } from './title.ts'
+
+export { versionedTitle } from './title.ts'
 
 export const name = 'checkpoint'
 export const inject = ['subprocess', 'sessions', 'tools'] as const
@@ -46,6 +49,11 @@ export interface Config {
    * the sidebar's archived filter. Defaults to `true`.
    */
   archiveParentAfterRewind?: boolean
+  /**
+   * Give the forked conversation a versioned title: `Title - V2`, then
+   * `Title - V3` when that child is rewound again. Defaults to `true`.
+   */
+  renameForkedSession?: boolean
 }
 
 /** One completed turn's rollback point. */
@@ -567,6 +575,33 @@ export function apply(ctx: Context, input?: Config | null): void {
     }
   }
 
+  /**
+   * Version the forked conversation's title so the sidebar distinguishes the
+   * branches: `Fix login` forks to `Fix login - V2`, and rewinding that child
+   * yields `Fix login - V3`. The title service is optional and the rename is
+   * cosmetic, so every failure is contained.
+   */
+  function versionChildTitle(parent: Session, childId: string): void {
+    if (config.renameForkedSession === false) return
+    const titles = (ctx as unknown as { get(name: string): unknown }).get('sessionTitle') as
+      | {
+        get(session: Session): { title?: string } | undefined
+        rename(session: Session, title: string): unknown
+      }
+      | undefined
+    if (titles === undefined || typeof titles.get !== 'function' || typeof titles.rename !== 'function') return
+    try {
+      const source: string | undefined = titles.get(parent)?.title
+      if (source === undefined || source.trim().length === 0) return
+      const child = ctx.sessions.get(childId as never)
+      if (child === undefined) return
+      const next = versionedTitle(source)
+      if (next !== source) titles.rename(child, next)
+    } catch (error) {
+      ctx.logger.warn(`checkpoint: could not version the title of ${childId}: ${String(error)}`)
+    }
+  }
+
   async function forkAt(session: Session, state: SessionState, boundary: number, forkedTurn: number): Promise<string | undefined> {
     const forker = (ctx as unknown as { get(name: string): unknown }).get('sessionController') as
       | { fork(request: { sessionId: string; atSeq: number }): Promise<{ sessionId: string }> }
@@ -578,6 +613,7 @@ export function apply(ctx: Context, input?: Config | null): void {
         const childId = String(child.sessionId)
         writeLineage(childId, { parentSessionId: state.sessionId, forkedTurn })
         await placeChildFirst(state.sessionId, childId)
+        versionChildTitle(session, childId)
         return childId
       } catch (error) {
         ctx.logger.warn(`checkpoint: session-controller fork failed, falling back: ${String(error)}`)
@@ -592,6 +628,7 @@ export function apply(ctx: Context, input?: Config | null): void {
       // The bare store attaches nothing, so this is what keeps the child in the
       // workspace instead of dropping it into Ungrouped.
       await placeChildFirst(state.sessionId, childId)
+      versionChildTitle(session, childId)
       return childId
     } catch (error) {
       ctx.logger.warn(`checkpoint: session fork failed: ${String(error)}`)

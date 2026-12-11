@@ -6,7 +6,8 @@
 
 - **文件** — 工作树回到那条消息发出前的状态（快照存在你自己的仓库之外）；
 - **对话** — 从那一轮之前 fork 出新会话继续，后续内容不再进上下文（原会话日志一条都不删）；
-- **原文** — 那条 prompt 被放回输入框，改完直接再发。
+- **原文** — 那条 prompt 被放回输入框，改完直接再发；
+- **名字** — 新会话命名为 `原标题 - V2`，两条分支一眼能分辨（从 V2 再回退就是 `- V3`）。
 
 ## 你能得到什么
 
@@ -73,6 +74,7 @@ dsh plugin --profile web remove dsh-checkpoint
 | `dataDir` | `<home>/.dsh/checkpoint` | 快照状态根目录 |
 | `untrackedFileMaxBytes` | `2097152`（2 MiB） | 达到或超过该大小的 untracked 文件不参与快照 |
 | `archiveParentAfterRewind` | `true` | 子会话打开后，把被回退的原会话归档 |
+| `renameForkedSession` | `true` | 给新会话加版本后缀：`原标题 - V2`，再回退一次是 `- V3` |
 
 ```yaml
 - insert:

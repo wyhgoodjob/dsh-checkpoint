@@ -133,6 +133,11 @@ Rules:
   Controller already prepends when it attaches, but the bare-SessionStore
   fallback attaches nothing, which would leave the child ungrouped at the end of
   the sidebar. The explicit placement makes the result independent of the path.
+- The child's title is versioned through the optional `sessionTitle` service:
+  `Fix login` forks to `Fix login - V2`, and rewinding that child (a `- V2`
+  title) yields `- V3`. DSH's own client fork increments a trailing `(n)`
+  instead; the conventions do not collide because the plugin never writes `(n)`.
+  `renameForkedSession: false` opts out.
 - `archiveParent` reports `config.archiveParentAfterRewind !== false`. The browser
   half archives the source only after the child is on screen, and tolerates a
   refusal: DSH refuses to archive a session with running work, and stopping work
