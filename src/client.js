@@ -164,7 +164,7 @@ window.__ModuleLoader__.load({
           'data-busy': busy ? 'true' : 'false',
           role: 'button',
           tabIndex: 0,
-          title: error ?? `回到这条消息发出前的状态（第 ${turnNumber} 轮），并把原文放回输入框`,
+          title: error ?? `回到这条消息发出前的状态（第 ${turnNumber} 轮），并把原文放回输入框；新会话在工作区置顶，侧栏「手动排序」下除外`,
           onClick: run,
           onKeyDown: event => {
             if (event.key === 'Enter' || event.key === ' ') {

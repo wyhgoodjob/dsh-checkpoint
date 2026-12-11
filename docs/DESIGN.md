@@ -209,10 +209,16 @@ Verified against the installed DSH `0.2.2-rc.5`; re-verify after upgrading.
 - A loader row without a `config:` key passes `undefined` to `apply()`. Because the
   module exports `Config` as a type only, Cordis has no schema to fill defaults;
   `apply(ctx, input?)` must tolerate it.
-- Sidebar order is not one thing: the grouped view follows the workspace account
-  order, the flat view follows `updatedAt` in the "Last updated" mode, and the
-  "Manual" mode appends sessions missing from its browser-local saved order.
-  A plugin can only control the account order.
+- Sidebar order is not one thing, and a plugin reaches only one of the three:
+  - the grouped view follows the workspace account order — the plugin sets it;
+  - the flat view in "Last updated" mode follows `updatedAt = max(createdAt,
+    lastPromptAt)`, so a fresh fork is naturally first;
+  - the flat view in "Manual" mode reads a browser-local list
+    (`dsh.workspace.view.v5` in localStorage) that appends every session it has
+    never seen. Dragging any session switches the sidebar into this mode
+    (`setSessionOrder` sets `orderBy = 'manual'`), and the only account→local sync
+    covers the current *blank* session, so a forked child is never re-synced.
+    The README tells the user to switch back to "Last updated".
 - `Session.header.cwd` is the *original project* from 0.2.1 on. Sessions that use
   `working_directory({ cd })` would need `ctx.workingDirectory.get(session)`.
 

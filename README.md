@@ -48,6 +48,20 @@ dsh plugin --profile web remove dsh-checkpoint
 
 The first message of a session has no earlier state, so its rule reports that and does nothing.
 
+### If the new conversation is at the bottom of the sidebar
+
+Two DSH behaviours decide that position, and neither is obvious:
+
+- **Dragging any session switches the sidebar to "Manual" order** and it stays
+  there. Manual order is a browser-local list that appends conversations it has
+  never seen — so every new conversation, rewound or not, lands at the end.
+- The grouped ("Group by → Workspace") view follows the workspace's own account
+  order instead. This plugin always puts the rewound conversation first there,
+  and switches the rule's tooltip to say so.
+
+The flat list in Manual order is browser-local and cannot be changed by a plugin.
+Set **View options → Order by → Last updated** to get the new conversation on top.
+
 ### Model-facing APIs
 
 The same snapshots are exposed to the agent:
